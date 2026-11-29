@@ -68,11 +68,12 @@ one source message. Indexed `.content` and `.result` sources retain their owning
 reading message content alone does not decode its tool arguments.
 
 Span collections support `union(first, second)` and `outermost(spans)`. Union removes
-duplicate spans; outermost removes spans contained by another span. With limits enabled,
-each union input and its deduplicated result must fit `max_comprehension_size`. Span
-filters, quantifiers and outermost inputs use the same bound. Exceeding it fails the
-evaluation without truncating results. These operations also honor the scan deadline;
-disabling size limits does not disable that deadline.
+duplicate spans, and outermost removes spans contained by another span. Span `any`
+and `all` can stream compatible pattern-derived sources, including filters, unions
+and `outermost()`. They can stop as soon as the result is known. When rules build
+span lists, including through `collect:`, `max_comprehension_size` applies if limits
+are enabled. A materialized union counts distinct spans across its inputs. Both
+streaming and materialized operations honor the rule deadline.
 
 Compiler identity is 26 with compiled-policy format 10. Recompile older artifacts
 from their saved rule sources; current artifacts reload without recompilation.
