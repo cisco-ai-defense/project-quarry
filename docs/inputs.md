@@ -75,6 +75,16 @@ span lists, including through `collect:`, `max_comprehension_size` applies if li
 are enabled. A materialized union counts distinct spans across its inputs. Both
 streaming and materialized operations honor the rule deadline.
 
+For pattern spans passed to `text.extract()`, Quarry cuts around up to 256 matches
+per pattern in each source text. If a pattern has a 257th match, extraction keeps
+the suffix starting at that match, including when the span list is filtered or
+passed through `outermost()`.
+
+A message used on the right of `inside` covers its content. To test tool-argument
+containment, use the tool call itself. Tool calls without text-valued arguments may
+be searched as raw JSON, which can match keys. Counting with `len(spans)` builds a
+collection subject to `max_comprehension_size` when limits are enabled.
+
 Compiler identity is 26 with compiled-policy format 10. Recompile older artifacts
 from their saved rule sources; current artifacts reload without recompilation.
 
