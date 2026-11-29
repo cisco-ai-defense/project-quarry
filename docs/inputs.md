@@ -46,6 +46,18 @@ Only sections read by selected rules are validated. A bad section fails rules th
 
 For declared-input scans, plugin decision paths hash only the rule's selected, validated data. Unread sections do not change `conversation_sha256`; it is null when the selected data cannot be safely hashed.
 
+## Text spans
+
+For pattern spans passed to `text.extract()`, Quarry cuts around up to 256 matches
+per pattern in each source text. If a pattern has a 257th match, extraction keeps
+the suffix starting at that match, including when the span list is filtered or
+passed through `outermost()`.
+
+A message used on the right of `inside` covers its content. To test tool-argument
+containment, use the tool call itself. Tool calls without text-valued arguments may
+be searched as raw JSON, which can match keys. Counting with `len(spans)` builds a
+collection subject to `max_comprehension_size` when limits are enabled.
+
 ## Timeline and clocks
 
 A list section keeps its own item order. To compare its items with chat steps or items from another section, provide a `timeline` listing the observed message, tool call, and input item IDs in order:
