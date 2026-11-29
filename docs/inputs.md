@@ -65,6 +65,15 @@ Span searches follow each selected occurrence, including different transformed c
 one source message. Indexed `.content` and `.result` sources retain their owning selection;
 reading message content alone does not decode its tool arguments.
 
+For pattern spans passed to `text.extract()`, Quarry cuts around up to 256 matches
+per pattern in each source text. If a pattern has a 257th match, extraction keeps
+the suffix starting at that match, including when the span list is filtered.
+
+A message used on the right of `inside` covers its content. To test tool-argument
+containment, use the tool call itself. Tool calls without text-valued arguments may
+be searched as raw JSON, which can match keys. Counting with `len(spans)` builds a
+collection subject to `max_comprehension_size` when limits are enabled.
+
 Compiler identity is 21 with compiled-policy format 9 unchanged. Recompile older artifacts
 from their saved rule sources; current artifacts reload without recompilation.
 

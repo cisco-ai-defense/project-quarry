@@ -54,3 +54,49 @@ condition:
     )
     assert result.is_complete, result.evaluation_errors
     assert result.rule_matches == (["Extract"] if keeps_tail else [])
+
+
+@pytest.mark.parametrize("count", [256, 257, 300])
+@pytest.mark.parametrize("restored", [False, True])
+def test_extraction_retains_the_tail_through_span_filters(count, restored):
+    policy = _wrapped_extraction(
+        "[m for m in $p.spans(messages[0].content) if not m inside $q.spans(messages[0].content)]",
+        restored,
+    )
+    _check_wrapped_extraction(policy, count)
+
+
+def _wrapped_extraction(spans, restored):
+    source = f"""rule "Retain"
+strings:
+    $p = "alpha"
+    $q = "FILTERED_PREFIX alpha"
+condition:
+    messages[0].content.extract({spans}, left=16) contains "RETAINED_SUFFIX"
+    and not (messages[0].content.extract({spans}, left=16) contains "FILTERED_PREFIX")
+"""
+    config = QuarryConfig(
+        config_version=2,
+        safety_limits=SafetyLimits(rule_timeout=None, max_comprehension_size=260),
+    )
+    policy = compile_policy(source, runtime_config=config)
+    if restored:
+        policy = load_compiled_policy(policy.to_bytes(), runtime_config=config)
+    return policy
+
+
+def _check_wrapped_extraction(policy, count):
+    result = policy.scan(
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "FILTERED_PREFIX alpha "
+                    + "alpha " * (count - 1)
+                    + "RETAINED_SUFFIX",
+                }
+            ]
+        }
+    )
+    assert result.is_complete, result.evaluation_errors
+    assert result.rule_matches == (["Retain"] if count > 256 else [])
