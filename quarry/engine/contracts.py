@@ -269,6 +269,9 @@ class CompiledRuleArtifact:
         spec = self.atom_specs[atom_id]
         expression = spec.model_expression
         reads = {spec.selector}
+        if spec.predicate == "closed":
+            # The closed automaton's atoms supply its reads.
+            reads.discard("")
         if expression is not None:
             reads.update(expression.inputs)
             if expression.reads_tools:
