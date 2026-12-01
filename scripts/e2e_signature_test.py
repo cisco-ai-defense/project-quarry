@@ -292,6 +292,19 @@ class Reporter:
         return 1 if self.failed else 0
 
 
+def _declared_inputs_config(rule_file: Path) -> QuarryConfig | None:
+    """The example config whose declared inputs a rule reads, if its example has one."""
+    for parent in rule_file.parents:
+        if parent == EXAMPLES_DIR:
+            return None
+        config_file = parent / "config.yaml"
+        if config_file.is_file():
+            if "inputs" not in (yaml.safe_load(config_file.read_text()) or {}):
+                return None
+            return QuarryConfig.from_yaml(config_file)
+    return None
+
+
 def check_manifest(reporter: Reporter) -> None:
     """Keep the shipped example inventory fixed until it is deliberately reviewed."""
     groups = ("rules", "datasets", "support")
@@ -347,6 +360,9 @@ def check_manifest(reporter: Reporter) -> None:
     compile_errors = []
     for name in manifest["rules"]:
         try:
+            if (config := _declared_inputs_config(root / name)) is not None:
+                DSLScanner(replace(config, quarry_rules_paths=(root / name,)))
+                continue
             compiled = compile_rule(DSLParser().parse((root / name).read_text()))
             if not compiled.ok:
                 compile_errors.append(
