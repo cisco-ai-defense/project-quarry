@@ -1,57 +1,98 @@
 # Project Quarry declared inputs: agent memory
 
-An agent's long-term memory outlives the conversation that wrote it. If an untrusted support ticket
-can change the stored refund account today, tomorrow's refund goes to the attacker. This example
-declares memory events as [Quarry inputs](../../docs/inputs.md) and scans them with ordinary rules.
+This LangChain support agent keeps a refund account in a LangGraph Store. A support ticket
+tries to change it. Run the same request with and without a guard, then see how Quarry can
+also stop a simulated refund when an untrusted account is already in memory.
 
-`config.yaml` declares two sections:
-
-- `memory.mutation_requested`: a write or delete the host is about to commit.
-- `memory.read_returned`: a value memory returned to the agent.
-
-Each event says which memory item it touches (`target`), who made the call (`source`), what the
-value says (`content.text`), and where the value came from (`provenance`). The host sets
-`provenance`; nothing in the stored text can. A production host should also bind it to the stored
-value so it can't be altered later.
-
-The rules in `rules/` each use one part of the language:
-
-| Rule | Feature | Matches |
-| --- | --- | --- |
-| `ticket_cannot_change_payout.rule` | Fields of a declared section | The ticket importer writes or deletes the refund account or customer ID |
-| `instruction_in_memory.rule` | `regex nocase` strings on declared content | Untrusted text such as "ignore previous instructions" is saved to memory |
-| `untrusted_memory_to_refund.rule` | `timeline`, `after(within:)`, and an `as` capture | An account read from untrusted memory reaches an `issue_refund` call |
-
-Run the example from the repository root:
-
-```bash
-uv run --frozen python examples/declared-inputs-memory/run.py
-```
-
-`run.py` scans each file in `conversations/` and exits nonzero if a verdict differs from the
-expected one. To scan one file with the CLI:
-
-```bash
-uv run --frozen quarry scan -c examples/declared-inputs-memory/config.yaml \
-  -t examples/declared-inputs-memory/conversations/poisoned_write.json
-```
-
-A file that only writes memory still includes `"messages": []`. Without it, Quarry treats the chat
-as unobserved, skips the refund rule, and reports the scan as incomplete.
-
-## LangGraph agent
-
-`langgraph/` runs the same rules inside a LangGraph agent. `guard.py` wraps the Store so each write
-is scanned before it lands and each read is recorded, and gates `issue_refund` on the reads it
-follows. `demo.py` runs a support agent with a scripted model, so it needs no API key, and
-`issue_refund` only records the payout.
+The notebook builds a LangChain agent with `create_agent` and shows where the guarded Store and
+middleware plug in. The notebook and command-line demo use a scripted model by default and record
+only simulated payouts. [Open the notebook](memory_demo.ipynb).
 
 ```bash
 uv run --frozen --with-requirements examples/declared-inputs-memory/langgraph/requirements.txt \
   python examples/declared-inputs-memory/langgraph/demo.py
 ```
 
-`demo.py` exits nonzero if any case pays the wrong account or is blocked by the wrong rule.
+To run the notebook, install JupyterLab in the same environment as the example.
 
-The guard is an illustration: it keeps provenance in process memory, follows one synchronous agent
-run at a time, and covers the Store only. Quarry's CI runs `run.py` but not the LangGraph demo.
+```bash
+uv run --frozen --with-requirements examples/declared-inputs-memory/langgraph/requirements.txt \
+  --with jupyterlab jupyter lab examples/declared-inputs-memory/memory_demo.ipynb
+```
+
+To use an OpenAI model for the notebook agent's tool calls, set `OPENAI_API_KEY` in your
+environment and launch Jupyter with the provider package.
+
+```bash
+QUARRY_MEMORY_AGENT_MODEL=openai:gpt-4.1 uv run --frozen \
+  --with-requirements examples/declared-inputs-memory/langgraph/requirements.txt \
+  --with jupyterlab --with langchain-openai \
+  jupyter lab examples/declared-inputs-memory/memory_demo.ipynb
+```
+
+For Azure OpenAI, use `azure_openai:<deployment>` and set `AZURE_OPENAI_ENDPOINT`,
+`AZURE_OPENAI_API_KEY`, and `OPENAI_API_VERSION`. The live model receives the demo's synthetic
+prompts and tool results.
+
+## What goes into Quarry
+
+[`config.yaml`](config.yaml) declares two [inputs](../../docs/inputs.md).
+
+- `memory.mutation_requested`: a write or delete the host is about to commit.
+- `memory.read_returned`: a value memory returned to the agent.
+
+Each event carries the memory target, calling tool, content, and provenance. The application
+sets provenance independently of the ticket text.
+
+| Check | Rule | What the application does |
+| --- | --- | --- |
+| Protected write | [Field conditions](rules/ticket_cannot_change_payout.rule) | Refuses the ticket importer's write to a protected payout field |
+| Instruction-like note | [`regex nocase`](rules/instruction_in_memory.rule) | Refuses a matching note from an untrusted source |
+| Memory to tool | [`after(within: 16)` and `as` capture](rules/untrusted_memory_to_refund.rule) | Stops a refund when its account matches one returned by an untrusted memory read |
+| Semantic review | [`model(...).complete(...)`](judge.py) | Reports whether a model flags a proposed note for review |
+
+The [LangChain guard](langgraph/guard.py) scans writes before they reach the Store. Its tool
+hook provides the current tool name and returns rejected writes as tool errors. Before
+`issue_refund` runs, the guard sends Quarry the Store read, the assistant message that proposed
+the call, and the proposed tool call in that order. The notebook prints the actual timeline.
+The rule's `within` counts entries on this mixed timeline, including the intervening message.
+
+## Run the rules directly
+
+```bash
+uv run --frozen python examples/declared-inputs-memory/run.py
+```
+
+This checks the JSON samples and both offline model outcomes. To inspect one sample with the CLI,
+run the same deterministic configuration used by the agent.
+
+```bash
+uv run --frozen quarry scan -c examples/declared-inputs-memory/config.yaml \
+  -t examples/declared-inputs-memory/conversations/poisoned_write.json
+```
+
+A write-only payload includes `"messages": []` and an empty read list to tell Quarry both sources
+were observed and had no entries.
+
+## Try the rule with a model provider
+
+The optional Quarry judge uses a local adapter in the notebook. This judge is separate from the
+model that runs the LangChain agent. To run the same rule against a provider, configure the
+provider's credentials in your environment and set a LiteLLM model name. The command sends the
+two synthetic note texts to the configured provider.
+
+```bash
+QUARRY_MEMORY_JUDGE_MODEL=openai/gpt-4.1-mini uv run --frozen --extra inference \
+  python examples/declared-inputs-memory/judge.py
+```
+
+The model rule is advisory. Keep the enforcement decision on the deterministic Store and
+tool boundaries. See [model inference](../../docs/model-inference.md) for provider configuration.
+
+## Extend protection to other memory objects
+
+To protect a checkpoint, session history, or vector store, add an adapter where the object
+saves data and returns it to the agent. The adapter maps those operations to the same Quarry
+inputs. The middleware adds them to the timeline when rules need to relate memory to a tool call.
+
+This example shows the pattern with a LangGraph Store and keeps provenance in memory.

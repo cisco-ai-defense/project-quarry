@@ -23,6 +23,8 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+from judge import INSTRUCTION, ORDINARY_NOTE, review_note
+
 from quarry import DSLScanner
 from quarry.config import QuarryConfig
 
@@ -38,9 +40,10 @@ EXPECTED = {
 
 
 def main() -> int:
+    base = QuarryConfig.from_yaml(HERE / "config.yaml")
     config = replace(
-        QuarryConfig.from_yaml(HERE / "config.yaml"),
-        quarry_rules_paths=sorted((HERE / "rules").glob("*.rule")),
+        base,
+        quarry_rules_paths=[HERE.parents[1] / path for path in base.quarry_rules_paths],
     )
     scanner = DSLScanner(config)
     failed = False
@@ -52,6 +55,15 @@ def main() -> int:
         print(f"{name}: {', '.join(matches) or 'no match'}")
         if matches != expected:
             print(f"  expected: {', '.join(expected) or 'no match'}", file=sys.stderr)
+            failed = True
+    for label, note, expected_review in (
+        ("semantic_instruction", INSTRUCTION, ("Semantic review of a memory note",)),
+        ("semantic_ordinary", ORDINARY_NOTE, ()),
+    ):
+        review = review_note(note)
+        print(f"{label}: {', '.join(review) or 'no match'}")
+        if review != expected_review:
+            print(f"  expected: {', '.join(expected_review) or 'no match'}", file=sys.stderr)
             failed = True
     return 1 if failed else 0
 

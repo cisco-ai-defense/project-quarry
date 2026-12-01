@@ -58,15 +58,16 @@ class MemoryWriteBlocked(Exception):
 
 
 class MemoryGuard(AgentMiddleware):
-    """Scan memory writes before they land, and gated tool calls before they run."""
+    """Scan memory writes and check refund calls against the lookup tool's reads."""
 
     def __init__(self, gated_tools: Iterable[str] = ("issue_refund",)) -> None:
         super().__init__()
         config = QuarryConfig.from_yaml(EXAMPLE_DIR / "config.yaml")
-        rules = sorted((EXAMPLE_DIR / "rules").glob("*.rule"))
+        rules = tuple(EXAMPLE_DIR.parents[1] / path for path in config.quarry_rules_paths)
         self.scanner = DSLScanner(replace(config, quarry_rules_paths=rules))
         self.gated_tools = frozenset(gated_tools)
         self.reads: list[dict[str, Any]] = []
+        self.last_timeline: list[dict[str, Any]] = []
         self.blocked: list[str] = []
         self._provenance: dict[tuple[tuple[str, ...], str], dict[str, str]] = {}
         self._read_count = 0
@@ -125,6 +126,9 @@ class MemoryGuard(AgentMiddleware):
             self._provenance[(op.namespace, op.key)] = provenance
 
     def record_read(self, op: Op, result: Result) -> None:
+        # The demo's lookup tool returns the observed value to the model.
+        if _running_tool.get() != "lookup_refund_account":
+            return
         if isinstance(op, GetOp) and isinstance(result, Item):
             items, operation, query = [result], "get", None
         elif isinstance(op, SearchOp) and isinstance(result, list):
@@ -150,16 +154,18 @@ class MemoryGuard(AgentMiddleware):
             "function": {"name": call["name"], "arguments": json.dumps(call["args"])},
         }
         timeline = [{"input": "memory.read_returned", "id": read["id"]} for read in self.reads]
+        self.last_timeline = [*timeline, {"message_index": 0}, {"tool_call_id": call["id"]}]
         return self._matches(
             {
                 "messages": [{"role": "assistant", "content": "", "tool_calls": [tool_call]}],
                 "memory": {"mutation_requested": [], "read_returned": self.reads},
-                "timeline": [*timeline, {"message_index": 0}, {"tool_call_id": call["id"]}],
+                "timeline": self.last_timeline,
             }
         )
 
     def before_agent(self, state: Any, runtime: Any) -> None:
         self.reads = []
+        self.last_timeline = []
 
     @staticmethod
     def _refuse(call: dict[str, Any], reason: str) -> ToolMessage:
@@ -205,10 +211,11 @@ class GuardedStore(InMemoryStore):
     def _record(
         self, ops: list[Op], labels: list[tuple[PutOp, dict[str, str]]], results: list[Result]
     ) -> None:
-        for op, provenance in labels:
-            self._guard.remember(op, provenance)
+        # InMemoryStore resolves reads against the state before this batch's writes.
         for op, result in zip(ops, results, strict=True):
             self._guard.record_read(op, result)
+        for op, provenance in labels:
+            self._guard.remember(op, provenance)
 
     def batch(self, ops: Iterable[Op]) -> list[Result]:
         ops = list(ops)
