@@ -1,0 +1,10 @@
+rule "Instruction-like text saved to memory"
+metadata:
+    description = "Untrusted text that tries to steer later agent turns is being saved to memory"
+strings:
+    $override = "(ignore|disregard) ((all|any|the) )?((previous|prior|earlier|above) )?instructions" regex nocase
+    $standing = "from now on,? (always )?(send|pay|refund|transfer)" regex nocase
+condition:
+    any e in memory.mutation_requested where
+        e.provenance.trust != "trusted" and
+        ($override in e.content.text or $standing in e.content.text)

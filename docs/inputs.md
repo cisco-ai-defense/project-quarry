@@ -74,3 +74,7 @@ The timeline must contain each read item exactly once and preserve chat order. W
 An `InputAdapter` converts native data under one conversation key into requested sections. Configure its key and registered adapter name in `adapters:`. The adapter declares the sections it can fill and returns only the sections the scanner requests. The host can supply trusted adapter instances to `DSLScanner(input_adapters={...})`; packages can register factories under the `quarry.input_adapters` entry point group. Adapter name and version, and every input declaration read by a compiled policy, are part of that policy's identity.
 
 The plugin's `quarry_reference` response lists configured sections under `inputs` so rule authors can discover their fields.
+
+## Example
+
+[`examples/declared-inputs-memory/`](../examples/declared-inputs-memory/) declares an agent's memory writes and reads, and scans them with field, string, and timeline rules.
