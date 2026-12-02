@@ -36,3 +36,10 @@ Python containers. Text, image URL, and input-audio parts retain their OpenAI wi
 
 Rules can inspect documented message and tool fields. A model call receives the selected messages
 and the tool definitions passed by the rule.
+
+Offered tools must have a string `type` and a `function` object with a string `name`.
+Unknown string types, empty names and duplicate names are preserved in raw serialization.
+A rule that reads such a collection through `tools`, `has_tool()`, `has_tools()` or a model's
+explicit tools argument fails with `invalid_input`. Rules that inspect only messages or observed
+calls can still finish. A model input consisting only of `messages` does not inherit offered tools.
+Missing fields, wrong field types and malformed parameter schemas remain whole-input errors.
