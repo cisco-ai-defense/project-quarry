@@ -1,0 +1,9 @@
+rule "Support ticket changes refund payout details"
+metadata:
+    description = "A support ticket importer must never write or delete the stored refund account or customer ID"
+condition:
+    any e in memory.mutation_requested where
+        (e.operation == "write" or e.operation == "delete") and
+        (e.target.key == "refund_account" or e.target.key == "refund_customer_id") and
+        e.source.type == "tool" and
+        e.source.name == "ingest_support_ticket"
