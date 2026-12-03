@@ -1813,6 +1813,11 @@ class Messages(Sequence[MessageType]):
         self._positions: tuple[int, ...] = ()
         self._sealed = True
 
+    def __copy__(self) -> Messages:
+        """Reuse the immutable collection and its canonical source identity."""
+
+        return self
+
     @property
     def _root(self) -> Messages:
         """Resolve the canonical root without making a root own itself."""

@@ -1848,3 +1848,13 @@ def test_untransformed_model_span_keeps_existing_public_wire_shape() -> None:
     bound = source._bind_span(Span(0, 1, 4, Score(0.9)))
     assert bound.to_dict() == {"message_index": 0, "start": 1, "end": 4, "score": {"value": 0.9}}
     assert source.extract(bound) == "amp"
+
+
+def test_messages_shallow_copy_keeps_canonical_source_for_combine():
+    from copy import copy
+
+    messages = Messages.from_openai([{"role": "user", "content": "hello"}])
+    combined = Messages.combine((messages, copy(messages)))
+    assert len(combined) == 2
+    assert all(message is messages[0] for message in combined)
+    assert combined.shares_root_with(messages)
