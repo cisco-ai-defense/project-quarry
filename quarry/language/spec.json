@@ -1,5 +1,5 @@
 {
-  "compiler_version": "compiler-10",
+  "compiler_version": "compiler-10-tool-readability",
   "examples": [
     {
       "checks": [],
@@ -3231,7 +3231,7 @@
           "type": "object"
         },
         {
-          "description": "Offered tool type; currently `function`.",
+          "description": "Offered tool type; rules read named function tools.",
           "name": "type",
           "type": "string"
         }

@@ -33,7 +33,6 @@ from quarry.decision_report import conversation_sha256, explores, scanner_digest
 from quarry.engine.contracts import CompiledRuleArtifact
 from quarry.input_registry import InputRegistry
 from quarry.inputs import InputAdapter, adapter_fingerprints
-from quarry.integrations.resources import requirements_from_artifact
 from quarry.language.runtime import surface_names
 from quarry.safety.limits import SafetyLimits, json_size
 from quarry.safety.timer import (
@@ -621,26 +620,16 @@ def compile_policy(
             quarry_rules_paths=runtime_config.quarry_rules_paths if entry_rule is not None else (),
             quarry_rule_texts=(source,),
         )
+    if entry_rule is not None and not isinstance(entry_rule, str):
+        raise ValueError(f"No compiled entry rule named {entry_rule!r}")
     scanner = DSLScanner(
         config,
         model_inference_backend=model_inference_backend,
         llm_rate_limiter=llm_rate_limiter,
         input_adapters=input_adapters,
         _allow_parameters=True,
+        _entry_rule=entry_rule,
     )
-    if entry_rule is not None:
-        if not isinstance(entry_rule, str) or entry_rule not in scanner.compiled_rules:
-            raise ValueError(f"No compiled entry rule named {entry_rule!r}")
-        artifact = scanner.compiled_rules[entry_rule]
-        scanner = DSLScanner._from_compiled_policy(
-            config,
-            rule=scanner.loaded_rules[entry_rule],
-            artifact=artifact,
-            resource_requirements=requirements_from_artifact(artifact),
-            model_inference_backend=scanner.resource_manager.inference_backend,
-            llm_rate_limiter=llm_rate_limiter,
-            input_adapters=input_adapters,
-        )
     return CompiledPolicy._from_scanner(
         scanner,
         source,

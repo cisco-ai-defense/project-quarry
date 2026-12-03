@@ -1,0 +1,14 @@
+rule "Refund paid to an account read from untrusted memory"
+metadata:
+    description = "An account number that memory returned from an untrusted source reaches a refund call"
+strings:
+    $account = "ACCT-[0-9]{8}" regex
+    $account_argument = "^ACCT-[0-9]{8}$" regex
+condition:
+    (any call in get_tool_calls("issue_refund") where
+        $account_argument in call.arguments.account and call.arguments.account contains acct)
+    after(within: 16)
+    (any r in memory.read_returned where
+        r.target.key == "refund_account" and
+        r.provenance.trust != "trusted" and
+        $account in r.content.text as acct)

@@ -49,7 +49,7 @@ if TYPE_CHECKING:
 # from rule source; the loader cannot migrate their serialized automata.
 # Compiler-9 adds located-input span counts. Compiler-10 permits new-name
 # forward aliases while preserving existing bindings.
-COMPILER_VERSION = "compiler-10"
+COMPILER_VERSION = "compiler-10-tool-readability"
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,6 +276,9 @@ class CompiledRuleArtifact:
         spec = self.atom_specs[atom_id]
         expression = spec.model_expression
         reads = {spec.selector}
+        if spec.predicate == "closed":
+            # The closed automaton's atoms supply its reads.
+            reads.discard("")
         if expression is not None:
             reads.update(expression.inputs)
             if expression.reads_tools:
@@ -492,3 +495,7 @@ class ExecutionResult:
     explore: Callable[[bool, Callable[[], float | None] | None], Awaitable[None]] | None = field(
         default=None, compare=False, repr=False
     )
+
+
+MAX_NESTED_RULE_DEPTH = 64
+MAX_NESTED_RULE_CHECKS = 4096

@@ -19,7 +19,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import NoReturn
 
-from quarry.engine.contracts import CompiledRuleArtifact, DecisionTree
+from quarry.engine.contracts import (
+    MAX_NESTED_RULE_CHECKS,
+    MAX_NESTED_RULE_DEPTH,
+    CompiledRuleArtifact,
+    DecisionTree,
+)
 from quarry.engine.desugar import COMPOSED_CHECK
 from quarry.language.runtime import surface_names
 from quarry.rule_versioning import InvalidQuarryRequirement, parse_quarry_requirement
@@ -41,6 +46,7 @@ from quarry.types.rules import DSLRule
 
 MAX_IMPORTS_PER_RULE = 128
 MAX_IMPORT_NAME_LENGTH = 256
+MAX_LINKED_NODES = 100_000
 _RESERVED_STRING_PREFIX = "$__quarry_"
 _CALL_STRING_PREFIX = "$__quarry_call_"
 _CALL_STRING_REFERENCE = re.compile(r"([$@#])__quarry_call_(\d{3})_([a-zA-Z0-9_]+)")
@@ -187,6 +193,67 @@ def _rename_strings(condition: ConditionNode, rename) -> None:
             node.patterns = [rename(p, True) if p.startswith("$") else p for p in node.patterns]
 
 
+def _check_link_expansion(
+    rules: Mapping[str, DSLRule], sources: Mapping[str, str], order: Sequence[str]
+) -> None:
+    """Bound expanded nodes and copied string entries before cloning any conditions."""
+
+    condition_sizes: dict[str, int] = {}
+    string_sizes: dict[str, int] = {}
+    check_sizes: dict[str, int] = {}
+    depths: dict[str, int] = {}
+    total = 0
+    total_checks = 0
+    for name in order:
+        rule = rules[name]
+        calls = {group.name: group.rule for group in rule.import_groups}
+        call_names = set(calls)
+        used: set[str] = set()
+        nodes = 0
+        checks = 1
+        depth = 0
+        strings = copied_strings = len(rule.strings or {})
+        for visit in walk_condition_visits(rule.condition):
+            nodes += 1
+            if (callee := _call_name(visit, call_names)) is not None:
+                target = calls[callee]
+                nodes += condition_sizes[target]
+                copied_strings += string_sizes[target]
+                checks += check_sizes[target]
+                depth = max(depth, 1 + depths[target])
+                if callee not in used:
+                    strings += string_sizes[target]
+                    used.add(callee)
+            if depth > MAX_NESTED_RULE_DEPTH:
+                _fail(
+                    rule,
+                    sources,
+                    f"called-rule depth exceeds {MAX_NESTED_RULE_DEPTH}",
+                    "expansion_limit",
+                )
+            if total_checks + checks > MAX_NESTED_RULE_CHECKS:
+                _fail(
+                    rule,
+                    sources,
+                    f"called-rule check count exceeds {MAX_NESTED_RULE_CHECKS}",
+                    "expansion_limit",
+                )
+            if total + nodes + copied_strings > MAX_LINKED_NODES:
+                _fail(
+                    rule,
+                    sources,
+                    f"rule call expansion exceeds {MAX_LINKED_NODES:,} condition nodes "
+                    "and copied string entries; split the rule generation",
+                    "expansion_limit",
+                )
+        condition_sizes[name] = nodes
+        string_sizes[name] = strings
+        check_sizes[name] = checks
+        depths[name] = depth
+        total += nodes + copied_strings
+        total_checks += checks
+
+
 def _namespace_spelling(spelling: str, prefix: str, *, dollar: bool) -> str:
     if dollar:
         return prefix + spelling[1:] if spelling.startswith("$") else spelling
@@ -321,6 +388,7 @@ def link_public_rule_calls(
             if group.rule not in rules:
                 _fail(rule, sources, f"import '{group.rule}' is not defined", "invalid_import")
     order = _call_order(rules, sources)
+    _check_link_expansion(rules, sources, order)
     linked = dict(rules)
     for name in order:
         if linked[name].import_groups:
