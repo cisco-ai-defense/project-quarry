@@ -290,7 +290,7 @@ class CompiledRuleArtifact:
         spec = self.atom_specs[atom_id]
         computed = self.computed_conditions.get(atom_id)
         expression = computed.source if computed is not None else spec.model_expression
-        reads = {spec.selector} if spec.selector else set()
+        reads = {spec.selector}
         if expression is not None:
             reads.update(expression.inputs)
             if expression.reads_tools:
@@ -305,6 +305,7 @@ class CompiledRuleArtifact:
             if expression is not None and not expression.reads_messages:
                 inner = frozenset(s for s in inner if s == "tools" or "." in s)
             reads.update(inner)
+        reads.discard("")
         return frozenset(reads)
 
     def _child_checks(self):
