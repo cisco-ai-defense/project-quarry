@@ -92,6 +92,7 @@ _RESOURCE_REQUIREMENT_KEYS = frozenset(
         "llm_complete_models",
         "llm_token_models",
         "model_classification_models",
+        "legacy_model_classification_models",
         "model_span_models",
         "text_resources",
         "model_operations",
