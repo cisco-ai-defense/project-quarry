@@ -491,3 +491,7 @@ class ExecutionResult:
     explore: Callable[[bool, Callable[[], float | None] | None], Awaitable[None]] | None = field(
         default=None, compare=False, repr=False
     )
+
+
+MAX_NESTED_RULE_DEPTH = 64
+MAX_NESTED_RULE_CHECKS = 4096
