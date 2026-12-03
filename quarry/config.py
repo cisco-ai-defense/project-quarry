@@ -314,7 +314,9 @@ class ScoreConfig:
             raise ValueError("score reasoning max_tokens must not exceed 4096")
         object.__setattr__(self, "negative_token", score_labels(self.negative_token))
         object.__setattr__(self, "positive_token", score_labels(self.positive_token))
-        validate_score_sides(self.negative_token, self.positive_token)
+        validate_score_sides(
+            self.negative_token, self.positive_token, json_verdict=self.verdict is not None
+        )
         object.__setattr__(self, "arguments", score_arguments(self.arguments))
         if self.verdict is not None:
             if type(self.verdict) is not ScoreVerdictConfig:
@@ -1300,7 +1302,13 @@ def _validate_model_template_fragment_semantics(owner: str, data: dict) -> None:
             negative = score_tokens.get("negative")
             positive = score_tokens.get("positive")
             try:
-                validate_score_sides(score_labels(negative), score_labels(positive))
+                extraction = score.get("extraction")
+                validate_score_sides(
+                    score_labels(negative),
+                    score_labels(positive),
+                    json_verdict=isinstance(extraction, dict)
+                    and extraction.get("label") is not None,
+                )
             except ValueError as exc:
                 raise ConfigurationError(f"{owner} score: {exc}") from exc
 
@@ -2009,7 +2017,6 @@ def _parse_score_config(
         positive_token = score_labels(score_tokens.get("positive"))
         if negative_token is None or positive_token is None:
             raise ValueError(f"{owner} positive and negative tokens must be non-empty")
-        validate_score_sides(negative_token, positive_token)
 
     probabilities_field = None
     verdict = None

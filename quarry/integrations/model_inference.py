@@ -1459,15 +1459,15 @@ def _score_token_probability(
     probabilities: dict[str, float] = {}
     for item in alternatives:
         candidate = _response_value(item, "token")
-        probability = _logprob_probability(_response_value(item, "logprob"))
-        if not isinstance(candidate, str) or probability is None:
+        if not isinstance(candidate, str):
             continue
         candidate = str.__str__(candidate)
         if len(candidate) > 320:
             continue
         candidate = candidate.strip()
         if candidate in labels:
-            if candidate in probabilities:
+            probability = _logprob_probability(_response_value(item, "logprob"))
+            if candidate in probabilities or probability is None:
                 return None
             probabilities[candidate] = probability
     if any(label not in probabilities for label in labels):
