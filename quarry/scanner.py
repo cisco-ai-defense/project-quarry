@@ -316,6 +316,7 @@ class DSLScanner:
         llm_rate_limiter: LLMRateLimiter | None = None,
         _allow_parameters: bool = False,
         input_adapters: Mapping[str, InputAdapter] | None = None,
+        _entry_rule: str | None = None,
     ):
         """
         Initialize scanner with config.
@@ -358,7 +359,7 @@ class DSLScanner:
         # build the ENTIRE generation (parse → validate → link → resource-prepare →
         # DFA-compile) before publishing any of it. A failure anywhere raises with the scanner
         # holding no partial state — a half-loaded ruleset can never be scanned against.
-        self._publish_generation(self._build_initial_generation())
+        self._publish_generation(self._build_initial_generation(entry_rule=_entry_rule))
 
     def _initialize_execution(
         self,
@@ -452,7 +453,7 @@ class DSLScanner:
         )
         return scanner
 
-    def _build_initial_generation(self) -> _InitialGeneration:
+    def _build_initial_generation(self, *, entry_rule: str | None = None) -> _InitialGeneration:
         """Build and prepare a complete rule generation before publishing it ."""
         rule_files = self._discover_rule_files() if self.config.quarry_rules_paths else []
         parsed_rules = [
@@ -511,6 +512,12 @@ class DSLScanner:
             active_sources[rule.name] = source
 
         rules = link_public_rule_calls(rules, active_sources)
+        if entry_rule is not None:
+            if entry_rule not in rules:
+                raise ValueError(f"No compiled entry rule named {entry_rule!r}")
+            # Linking embeds the selected rule’s helpers in its condition.
+            rules = {entry_rule: rules[entry_rule]}
+            active_sources = {entry_rule: active_sources[entry_rule]}
         for rule in rules.values():
             source = active_sources[rule.name]
             self._validate_rule(rule, source)
