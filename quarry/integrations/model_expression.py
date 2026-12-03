@@ -1343,7 +1343,9 @@ def _containment_ends(span: Span) -> tuple[_SpanPoint, _SpanPoint]:
     call = span._source
     position = span.position
     if isinstance(call, ToolCall) and position == span.end_position:
-        key = source_key(None)
+        key = source_key(span.source)
+        if span.source is not None:
+            key += f"\x00owner:{id(span._source)}"
         if span._whole_call:
             return (key, position, (-1, 0, ""), 0, 0), (key, position, (1, 0, ""), 0, math.inf)
         if span.field.startswith("arguments.") and span.end_field.startswith("arguments."):
