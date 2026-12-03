@@ -42,9 +42,9 @@ if TYPE_CHECKING:
     from quarry.engine.witness import ModelResultEvidence
 
 # Bump when compilation or admission semantics change in a way that must invalidate
-# previously produced artifacts. Compiler-14 decodes named tool arguments on demand
-# and attributes unsafe decoded values only to the rule that reads them.
-COMPILER_VERSION = "compiler-14"
+# previously produced artifacts. Compiler-15 preserves unreadable offered definitions
+# and attributes semantic tool-collection faults to their reading rules.
+COMPILER_VERSION = "compiler-15"
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,6 +269,9 @@ class CompiledRuleArtifact:
         spec = self.atom_specs[atom_id]
         expression = spec.model_expression
         reads = {spec.selector}
+        if spec.predicate == "closed":
+            # The closed automaton's atoms supply its reads.
+            reads.discard("")
         if expression is not None:
             reads.update(expression.inputs)
             if expression.reads_tools:
