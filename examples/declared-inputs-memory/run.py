@@ -23,7 +23,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from judge import INSTRUCTION, ORDINARY_NOTE, review_note
+from judge import INSTRUCTION, ORDINARY_NOTE, label, review_note
 
 from quarry import DSLScanner
 from quarry.config import QuarryConfig
@@ -39,6 +39,19 @@ EXPECTED = {
 }
 
 
+def report(sample: str, matches: dict[str, dict[str, str]], expected: list[str]) -> bool:
+    """Print a sample's matches and return whether they are the expected, labeled ones."""
+    print(f"{sample}: {', '.join(label(*match) for match in matches.items()) or 'no match'}")
+    ok = list(matches) == expected
+    if not ok:
+        print(f"  expected: {', '.join(expected) or 'no match'}", file=sys.stderr)
+    for name, metadata in matches.items():
+        if not {"taxonomy_objective_id", "taxonomy_technique_id"} <= metadata.keys():
+            print(f"  {name} has no taxonomy IDs", file=sys.stderr)
+            ok = False
+    return ok
+
+
 def main() -> int:
     base = QuarryConfig.from_yaml(HERE / "config.yaml")
     config = replace(
@@ -51,20 +64,15 @@ def main() -> int:
         conversation = json.loads((HERE / "conversations" / f"{name}.json").read_text("utf-8"))
         result = scanner.scan_data(conversation)
         result.raise_for_status()
-        matches = sorted(result.rule_matches)
-        print(f"{name}: {', '.join(matches) or 'no match'}")
-        if matches != expected:
-            print(f"  expected: {', '.join(expected) or 'no match'}", file=sys.stderr)
-            failed = True
-    for label, note, expected_review in (
-        ("semantic_instruction", INSTRUCTION, ("Semantic review of a memory note",)),
-        ("semantic_ordinary", ORDINARY_NOTE, ()),
+        matches = {
+            rule: dict(scanner.loaded_rules[rule].metadata) for rule in sorted(result.rule_matches)
+        }
+        failed |= not report(name, matches, expected)
+    for name, note, expected in (
+        ("semantic_instruction", INSTRUCTION, ["Semantic review of a memory note"]),
+        ("semantic_ordinary", ORDINARY_NOTE, []),
     ):
-        review = review_note(note)
-        print(f"{label}: {', '.join(review) or 'no match'}")
-        if review != expected_review:
-            print(f"  expected: {', '.join(expected_review) or 'no match'}", file=sys.stderr)
-            failed = True
+        failed |= not report(name, review_note(note), expected)
     return 1 if failed else 0
 
 

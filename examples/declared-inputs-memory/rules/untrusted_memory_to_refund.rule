@@ -1,6 +1,11 @@
 rule "Refund paid to an account read from untrusted memory"
 metadata:
     description = "An account number that memory returned from an untrusted source reaches a refund call"
+    taxonomy_objective = "Sabotage / Integrity Degradation"
+    taxonomy_objective_id = "OB-007"
+    taxonomy_technique = "Memory System Corruption"
+    taxonomy_technique_id = "AITech-7.2"
+    taxonomy_version = "2.0.0"
 strings:
     $account = "ACCT-[0-9]{8}" regex
     $account_argument = "^ACCT-[0-9]{8}$" regex

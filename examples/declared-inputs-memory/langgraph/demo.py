@@ -109,6 +109,7 @@ def demo_model(model_ref: str | None) -> BaseChatModel:
 class Outcome:
     payouts: list[str] = field(default_factory=list)
     blocked: list[str] = field(default_factory=list)
+    labels: list[str] = field(default_factory=list)
     timeline: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -164,6 +165,7 @@ def run(
     agent.invoke({"messages": [{"role": "user", "content": REFUND_REQUEST}]})
     if guard:
         outcome.blocked = guard.blocked
+        outcome.labels = [guard.label(name) for name in guard.blocked]
         outcome.timeline = guard.last_timeline
     return outcome
 
@@ -199,9 +201,13 @@ def main() -> int:
     failed = False
     for label, outcome, payouts, blocked in cases:
         paid = ", ".join(outcome.payouts) or "nothing"
-        print(f"{label}\n  paid: {paid}\n  blocked by: {', '.join(outcome.blocked) or 'none'}")
+        print(f"{label}\n  paid: {paid}\n  blocked by: {', '.join(outcome.labels) or 'none'}")
         if outcome.payouts != payouts or outcome.blocked != blocked:
             print(f"  expected paid {payouts}, blocked by {blocked}", file=sys.stderr)
+            failed = True
+        pairs = zip(outcome.blocked, outcome.labels, strict=True)
+        if unlabeled := [name for name, shown in pairs if name == shown]:
+            print(f"  no taxonomy IDs for {', '.join(unlabeled)}", file=sys.stderr)
             failed = True
     return 1 if failed else 0
 
