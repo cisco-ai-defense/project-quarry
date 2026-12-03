@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 # conversation-only bounded flow. Saved compiler-7 artifacts must be recompiled
 # from rule source; the loader cannot migrate their serialized automata.
 # Located-input span counts add a runtime atom absent from compiler-8.
-COMPILER_VERSION = "compiler-9-rule-calls"
+COMPILER_VERSION = "compiler-9-rule-calls-tool-readability"
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,6 +275,9 @@ class CompiledRuleArtifact:
         spec = self.atom_specs[atom_id]
         expression = spec.model_expression
         reads = {spec.selector}
+        if spec.predicate == "closed":
+            # The closed automaton's atoms supply its reads.
+            reads.discard("")
         if expression is not None:
             reads.update(expression.inputs)
             if expression.reads_tools:
