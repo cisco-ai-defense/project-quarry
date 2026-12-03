@@ -512,15 +512,16 @@ async def _evaluate_filter_operand(
     expression: ModelExpression,
     context,
     *,
-    event=None,
-    bindings: dict[str, Any] | None = None,
-    trace: ModelExpressionTrace | None = None,
-    regex_backend: RegexBackend | None = None,
+    event,
+    bindings: dict[str, Any] | None,
+    trace: ModelExpressionTrace | None,
+    regex_backend: RegexBackend | None,
+    extraction_tails: list[Span] | None,
 ) -> Any:
     """Reuse closed immediate filter values before reading their operands again."""
     backend = regex_backend or PURE_REGEX
     active = _FILTER_IMMEDIATES.get()
-    if active and id(expression) in active:
+    if extraction_tails is None and active and id(expression) in active:
         memo = _immediate_memo(context)
         if memo is not None:
             cached = memo.get(expression, backend)
@@ -563,6 +564,7 @@ async def _evaluate_filter_operand(
                 bindings=bindings,
                 trace=trace,
                 regex_backend=backend,
+                extraction_tails=extraction_tails,
             )
         finally:
             _FILTER_IMMEDIATES.reset(token)
@@ -573,6 +575,7 @@ async def _evaluate_filter_operand(
         bindings=bindings,
         trace=trace,
         regex_backend=backend,
+        extraction_tails=extraction_tails,
     )
 
 
@@ -586,9 +589,10 @@ async def evaluate_model_expression(
     *,
     event=None,
     bindings: dict[str, Any] | None = None,
+    _skip_immediate: bool = False,
     trace: ModelExpressionTrace | None = None,
     regex_backend: RegexBackend | None = None,
-    _skip_immediate: bool = False,
+    extraction_tails: list[Span] | None = None,
 ) -> Any:
     """Evaluate one compiler-validated expression against the active scan context."""
 
@@ -606,6 +610,7 @@ async def evaluate_model_expression(
             bindings=bindings,
             trace=trace,
             regex_backend=regex_backend,
+            extraction_tails=extraction_tails,
         )
     environment = bindings or {}
     kind = expression.kind
