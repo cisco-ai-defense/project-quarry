@@ -676,7 +676,9 @@ class DSLScanner:
 
         if self.config.local_match_work is not None:
             self.config.local_match_work.validate_rules(
-                tuple(rule.name for rule, _ in parsed_rules)
+                (entry_rule,)
+                if entry_rule is not None
+                else tuple(rule.name for rule, _ in parsed_rules)
             )
 
         adapter_kwargs: dict[str, Any] = (
