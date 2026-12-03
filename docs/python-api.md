@@ -73,6 +73,9 @@ The `model` value is the configured public alias, never a provider model name. R
 the generic operations `score`, `classify`, `complete`, and `input_tokens`. The summary does not
 contain prompts, model content, responses, endpoints, credentials, trace data, or pricing.
 Telemetry is diagnostic and never changes a verdict or completion state.
+
+`ScanResult.batch_size` gives the submitted conversation count for a batch, with zero for
+an empty batch. Individual scans and older saved results default to `None`.
 Window token encoding and token-count requests use `input_tokens`; a window classifier batch
 uses one `classify` attempt per adapter invocation, regardless of the number of windows.
 Model-backed transforms use `complete`; local transforms and span decoders add no attempts.

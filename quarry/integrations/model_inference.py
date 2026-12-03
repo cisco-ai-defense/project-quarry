@@ -77,6 +77,7 @@ from quarry.integrations.model_usage import (
     ModelPreparationFailure,
     ModelRetryHistory,
     ModelUsage,
+    track_model_call,
 )
 from quarry.integrations.model_window_evidence import record_window_result
 from quarry.integrations.model_window_input import WindowMemo, join_window_input, json_window_input
@@ -2765,15 +2766,16 @@ class ModelInferenceBackend:
         """Run one logical model call and normalize its final provider failure."""
 
         try:
-            return await self.model_usage.run(
-                rate_limit_model,
-                operation,
-                budget_alias=model_id,
-                operation_name=operation_name,
-                timeout=timeout,
-                retry_history=retry_history,
-                attempt_factory=attempt_factory,
-            )
+            with track_model_call():
+                return await self.model_usage.run(
+                    rate_limit_model,
+                    operation,
+                    budget_alias=model_id,
+                    operation_name=operation_name,
+                    timeout=timeout,
+                    retry_history=retry_history,
+                    attempt_factory=attempt_factory,
+                )
         except LLMError as exc:
             # Adapters know the physical provider model, while authored rules know only the
             # trusted Quarry alias. Rewrite only the structured leading model label; if an

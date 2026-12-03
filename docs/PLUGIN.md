@@ -826,7 +826,8 @@ deferred evidence adds only its own execution time, not time waiting for other b
 concurrent rule durations can overlap. A batch's top-level total is the monotonic elapsed time of
 the whole ordered batch scan. A request that fails before scanning keeps `timings` empty. Durations
 above 31,536,000 seconds saturate at that limit. The CLI JSON report uses the same `timings`,
-`model_usage`, and `models_called` objects. CSV appends deterministic JSON cells with those names.
+`model_usage`, and `models_called` objects. CSV includes those same fields. A CSV match row includes its rule's timing when available.
+A single no-match row and JSON retain the complete rule timing map.
 
 `model_usage.calls` counts physical adapter invocations attempted by the scan. Each retry counts;
 an invocation that times out or fails still counts. A completed cache hit and a caller that only
@@ -840,8 +841,11 @@ model content, endpoints, credentials, trace data, pricing, or unnormalized toke
 
 Usage saturates at 1,000,000 calls, 128 aliases, eight operation slots per alias, and 512 records;
 aliases are at most 200 characters. If detail is omitted, invalid, or saturated,
-`model_usage.truncated` is true; telemetry truncation does not make the scan incomplete. A
-local-only or fully cached scan reports zero calls, no records, and no models called.
+`model_usage.truncated` is true. The flag also covers a scan that returns while a shared
+request it started can still retry. The snapshot counts the attempts observed by then.
+A local-only or fully cached scan reports zero calls, no records, and no models called.
+Compact batch responses report usage at the batch level and elapsed time for each item.
+Full batch responses also include each item's usage and rule timings.
 
 Reference and compilation work run outside the MCP event loop. Scanning awaits Quarry's async
 engine directly so transport cancellation reaches the active scan. Conversation size and nesting
