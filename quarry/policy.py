@@ -33,8 +33,8 @@ from quarry.decision_report import conversation_sha256, explores, scanner_digest
 from quarry.engine.contracts import CompiledRuleArtifact
 from quarry.input_registry import InputRegistry
 from quarry.inputs import InputAdapter, adapter_fingerprints
+from quarry.integrations import read_results
 from quarry.integrations.model_usage import model_call_budget
-from quarry.integrations.read_results import collect_read_reports, transfer_result_scope
 from quarry.integrations.resources import requirements_from_artifact
 from quarry.language.runtime import surface_names
 from quarry.safety.limits import SafetyLimits, json_size
@@ -456,7 +456,7 @@ class CompiledPolicy:
                 decision_paths=decision_paths,
                 explore_rate=explore_rate,
             )
-        with collect_read_reports() as reports:
+        with read_results.collect_read_reports() as reports:
             results = await self._scan_many_async(
                 conversations,
                 parameters,
@@ -523,7 +523,7 @@ class CompiledPolicy:
                         if self._scanner.limits.fail_on_timeout:
                             raise_if_evaluation_expired()
                         timeout = self._timeout_result(scan_time=result.scan_time)
-                        transfer_result_scope(result, timeout)
+                        read_results.transfer_result_scope(result, timeout)
                         results.append(timeout)
                         results.extend(
                             self._timeout_result() for _ in range(index + 1, len(conversations))
