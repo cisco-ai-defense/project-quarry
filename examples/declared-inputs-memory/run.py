@@ -35,6 +35,7 @@ EXPECTED = {
     "clean_write": [],
     "instruction_write": ["Instruction-like text saved to memory"],
     "untrusted_refund": ["Refund paid to an account read from untrusted memory"],
+    "untrusted_refund_padded": ["Refund paid to an account read from untrusted memory"],
     "trusted_refund": [],
 }
 

@@ -8,10 +8,8 @@ metadata:
     taxonomy_version = "2.0.0"
 strings:
     $account = "ACCT-[0-9]{8}" regex
-    $account_argument = "^ACCT-[0-9]{8}$" regex
 condition:
-    (any call in get_tool_calls("issue_refund") where
-        $account_argument in call.arguments.account and call.arguments.account contains acct)
+    (any call in get_tool_calls("issue_refund") where call.arguments.account contains acct)
     after(within: 16)
     (any r in memory.read_returned where
         r.target.key == "refund_account" and

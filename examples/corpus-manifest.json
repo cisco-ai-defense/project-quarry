@@ -233,6 +233,7 @@
     "examples/declared-inputs-memory/conversations/poisoned_write.json",
     "examples/declared-inputs-memory/conversations/trusted_refund.json",
     "examples/declared-inputs-memory/conversations/untrusted_refund.json",
+    "examples/declared-inputs-memory/conversations/untrusted_refund_padded.json",
     "examples/drift/data/exfil_chain.json",
     "examples/drift/data/exfil_chain.negative.json",
     "examples/drift/data/scope_creep.json",

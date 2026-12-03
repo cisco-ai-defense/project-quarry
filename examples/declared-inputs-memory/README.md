@@ -48,7 +48,7 @@ sets provenance independently of the ticket text.
 | --- | --- | --- | --- |
 | Protected write | [Field conditions](rules/ticket_cannot_change_payout.rule) | Refuses the ticket importer's write to a protected payout field | OB-005 / AITech-5.1 / AISubtech-5.1.1 |
 | Instruction-like note | [`regex nocase`](rules/instruction_in_memory.rule) | Refuses a matching note from an untrusted source | OB-005 / AITech-5.1 / AISubtech-5.1.1 |
-| Memory to tool | [`after(within: 16)` and `as` capture](rules/untrusted_memory_to_refund.rule) | Stops a refund when its account matches one returned by an untrusted memory read | OB-007 / AITech-7.2 |
+| Memory to tool | [`after(within: 16)` and `as` capture](rules/untrusted_memory_to_refund.rule) | Stops a refund whose account argument contains an account returned by an untrusted memory read | OB-007 / AITech-7.2 |
 | Semantic review | [`model(...).complete(...)`](judge.py) | Reports whether a model flags a proposed note for review | OB-005 / AITech-5.1 / AISubtech-5.1.1 |
 
 Each rule's metadata maps it to the Cisco AI Security and Safety Taxonomy, version 2.0.0:
