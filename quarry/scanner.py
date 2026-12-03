@@ -77,7 +77,6 @@ from quarry.engine.witness import (
 )
 from quarry.input_registry import InputRegistry, MissingInputState
 from quarry.inputs import InputAdapter, load_input_adapters
-from quarry.integrations import read_operations, read_results, read_usage
 from quarry.integrations.collection import evaluate_collect_plan
 from quarry.integrations.model_expression import (
     ModelExpressionTrace,
@@ -142,6 +141,21 @@ from quarry.types.parameters import ParameterValue
 from quarry.types.rules import DSLRule, ExplainLevel, ScanResult
 from quarry.types.text_resources import TextRef
 
+from .integrations.read_operations import model_field_input
+from .integrations.read_results import (
+    collect_read_reports,
+    record_result_scope,
+    record_scan_scope,
+    transfer_result_scope,
+)
+from .integrations.read_usage import (
+    grounding_read_observer,
+    new_read_scope,
+    read_usage_scope,
+    resume_read_usage,
+    retain_read_usage,
+)
+
 logger = get_app_logger()
 
 
@@ -168,7 +182,7 @@ class _DeferredEvidence:
             raise RuntimeError("Deferred evidence has already finished or been closed")
         try:
             finished = await finish(result)
-            read_results.transfer_result_scope(result, finished)
+            transfer_result_scope(result, finished)
             return finished
         finally:
             self.close()
@@ -1050,7 +1064,7 @@ class DSLScanner:
                         check,
                         nested_input,
                         async_detector=grounded,
-                        read_observer=read_usage.grounding_read_observer(),
+                        read_observer=grounding_read_observer(),
                         async_collector=self._make_async_collector(
                             nested_ctx, regex_backend=regex_backend
                         ),
@@ -1185,7 +1199,7 @@ class DSLScanner:
                             plan.artifact,
                             child_input,
                             async_detector=grounded_child,
-                            read_observer=read_usage.grounding_read_observer(),
+                            read_observer=grounding_read_observer(),
                             async_collector=self._make_async_collector(
                                 child, regex_backend=regex_backend
                             ),
@@ -1337,7 +1351,7 @@ class DSLScanner:
                     if spec.value_expr_key.startswith("field:")
                     else "content"
                 )
-                with read_operations.model_field_input(arg, event, field, text, spec.selector):
+                with model_field_input(arg, event, field, text, spec.selector):
                     return bool(
                         await model_scan(rule_ctx, arg, text, spec.threshold, spec.class_index)
                     )
@@ -1349,7 +1363,7 @@ class DSLScanner:
                     if spec.value_expr_key.startswith("field:")
                     else "content"
                 )
-                with read_operations.model_field_input(arg, event, field, text, spec.selector):
+                with model_field_input(arg, event, field, text, spec.selector):
                     score = await model_score(rule_ctx, arg, text, spec.class_index)
                 # A bare model_score atom (no comparator) is truthy on a positive score;
                 # a comparison atom carries op/number folded in by the compiler.
@@ -1606,7 +1620,7 @@ class DSLScanner:
         if type(logical_reads) is not bool:
             raise ValueError("logical_reads must be a boolean")
         if logical_reads:
-            with read_results.collect_read_reports() as reports:
+            with collect_read_reports() as reports:
                 result = await self._scan_data_with_deadline_async(
                     data, file_path, enable_explain, rules_subset, deadline_seconds
                 )
@@ -1677,14 +1691,12 @@ class DSLScanner:
         deferred_evidence: list | None = None,
     ) -> ScanResult:
         """Close rule value ownership on success, failures and cancellation."""
-        read_scope = read_usage.new_read_scope()
-        read_results.record_scan_scope(read_scope)
+        read_scope = new_read_scope()
+        record_scan_scope(read_scope)
         # ContextVar tokens belong to this task; only value owners may be transferred
         # to deferred evidence through value_lifetimes.pop_all().
         with (
-            read_usage.read_usage_scope(None, scope=read_scope)
-            if read_scope is not None
-            else nullcontext(),
+            read_usage_scope(None, scope=read_scope) if read_scope is not None else nullcontext(),
             ExitStack() as value_lifetimes,
         ):
             result = await self._scan_data_with_values_async(
@@ -1701,7 +1713,7 @@ class DSLScanner:
                 deferred_evidence=deferred_evidence,
                 value_lifetimes=value_lifetimes,
             )
-        read_results.record_result_scope(result, read_scope)
+        record_result_scope(result, read_scope)
         return result
 
     async def _scan_data_with_values_async(
@@ -2123,7 +2135,7 @@ class DSLScanner:
                 # provider calls. The inspection deadline remains an independent upper bound.
                 with (
                     evaluation_deadline(rule_timeout, f"Rule {rule_name} timeout"),
-                    read_usage.read_usage_scope(rule_name, scope=read_scope),
+                    read_usage_scope(rule_name, scope=read_scope),
                 ):
                     selectors = artifact.read_surfaces
                     if faulty := sorted(selectors & part_faults.keys()):
@@ -2189,7 +2201,7 @@ class DSLScanner:
                                 artifact,
                                 evaluation_input,
                                 async_detector=detector,
-                                read_observer=read_usage.grounding_read_observer(),
+                                read_observer=grounding_read_observer(),
                                 async_collector=collector,
                                 warnings=warnings,
                                 regex_backend=regex_backend,
@@ -2365,9 +2377,7 @@ class DSLScanner:
             async def one(res) -> None:
                 exec_result = res["exec_result"]
                 try:
-                    with read_usage.read_usage_scope(
-                        res["rule_name"], scope=read_scope, phase="evidence"
-                    ):
+                    with read_usage_scope(res["rule_name"], scope=read_scope, phase="evidence"):
                         if exec_result.refine is not None:
                             exec_result = await exec_result.refine(remaining_evaluation_time)
                             res["exec_result"] = exec_result
@@ -2467,12 +2477,12 @@ class DSLScanner:
             # The caller runs the evidence once every verdict of its request is final, as
             # part of this scan.
             scan = current_scan()
-            read_owner = read_usage.retain_read_usage()
+            read_owner = retain_read_usage()
             if read_owner is not None:
                 value_lifetimes.callback(read_owner.close)
 
             async def finish(result: ScanResult) -> ScanResult:
-                with scan_scope(scan), read_usage.resume_read_usage(read_owner):
+                with scan_scope(scan), resume_read_usage(read_owner):
                     await gather_evidence()
                 return replace(result, decision_paths=decision_path_records(), **evidence())
 
@@ -2506,7 +2516,7 @@ class DSLScanner:
             raise ValueError("logical_reads must be a boolean")
         if not logical_reads:
             return self._scan_batch_data(conversations, file_path, enable_explain)
-        with read_results.collect_read_reports() as reports:
+        with collect_read_reports() as reports:
             result = self._scan_batch_data(conversations, file_path, enable_explain)
         return reports.attach_combined(result)
 
@@ -2652,7 +2662,7 @@ class DSLScanner:
             raise ValueError("logical_reads must be a boolean")
         if not logical_reads:
             return self._scan_file(json_path, enable_explain)
-        with read_results.collect_read_reports() as reports:
+        with collect_read_reports() as reports:
             result = self._scan_file(json_path, enable_explain)
         return reports.attach_combined(result)
 
