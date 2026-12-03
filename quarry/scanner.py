@@ -149,7 +149,7 @@ from quarry.safety.validator import (
 from quarry.telemetry import ModelUsageLedger, add_durations, elapsed_seconds, merge_model_usage
 from quarry.types.candidates import CandidateLimitError
 from quarry.types.context import ScanContext, preflight_conversation_total_size
-from quarry.types.dsl import FunctionCall, walk_condition_nodes
+from quarry.types.dsl import FunctionCall, ModelCall, walk_condition_nodes
 from quarry.types.exceptions import (
     CandidateInvalidOutputError,
     CandidatePartialReadError,
@@ -812,7 +812,14 @@ class DSLScanner:
         if self.verbose:
             logger.info("[STATUS] Compiling rules to DFA artifacts...")
         compiled: dict[str, Any] = {}
-        local_candidate_aliases = self._registered_local_candidate_aliases()
+        span_aliases = {
+            node.alias
+            for rule in rules.values()
+            for root in rule.executable_nodes()
+            for node in walk_condition_nodes(root)
+            if isinstance(node, ModelCall) and node.operation == "spans"
+        }
+        local_candidate_aliases = self._registered_local_candidate_aliases(span_aliases)
         for name, rule in rules.items():
             event_token = EVENT_SURFACES.set(self.input_registry.event_surfaces)
             static_token = STATIC_SURFACES.set(self.input_registry.state_surfaces)
@@ -842,12 +849,12 @@ class DSLScanner:
             logger.info(f"[STATUS] Compiled {len(compiled)} rules")
         return compiled
 
-    def _registered_local_candidate_aliases(self) -> frozenset[str]:
+    def _registered_local_candidate_aliases(self, referenced: set[str]) -> frozenset[str]:
         """Attest native registrations without discovering or invoking host capabilities."""
         from quarry.integrations.candidate_providers import registered_local_candidate_aliases
 
         return registered_local_candidate_aliases(
-            self.config, self.model_inference_backend, self.model_adapters
+            self.config, self.model_inference_backend, self.model_adapters, referenced=referenced
         )
 
     def _parse_rule_text(self, rule_text: str, source: str) -> tuple[DSLRule, ...]:

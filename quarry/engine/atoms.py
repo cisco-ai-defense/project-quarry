@@ -629,6 +629,17 @@ def model_expression_local_candidates_only(
     return found
 
 
+def minimum_model_expression_cost(
+    expression: ModelExpression, local_candidate_aliases: frozenset[str]
+) -> Cost:
+    """Classify the same lowered work at source compilation and policy loading."""
+    if not model_expression_requires_model(expression):
+        return Cost.PURE
+    if model_expression_local_candidates_only(expression, local_candidate_aliases):
+        return Cost.MODEL
+    return Cost.LLM
+
+
 def validate_trim_size(expression: ModelExpression, alias: str) -> None:
     """Only integer arithmetic and same-vocabulary written-text counts set a trim size."""
     pending = [expression]

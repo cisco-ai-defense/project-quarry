@@ -20,7 +20,9 @@ from quarry.integrations.model_inference import ModelInferenceBackend
 from quarry.safety.limits import SafetyLimits
 from quarry.safety.local_match_work import LocalMatchWorkConfig, LocalMatchWorkGroup
 from quarry.types.candidates import CandidateBatchIdentity
-from tests.unit.model_fakes import NoWaitLimiter
+from quarry.types.exceptions import ConfigurationError
+from tests.unit.model_fakes import ModelAdapter, NoWaitLimiter
+from tests.unit.test_candidate_span_config import mapping
 
 DATA = {"messages": [{"role": "user", "content": "abcdef"}]}
 
@@ -225,5 +227,47 @@ def test_deferred_candidate_collection_gates_dependent_service_and_keeps_work_ow
         if metered:
             assert result.local_match_work["complete"]
             assert result.local_match_work["groups"][0]["known_cpu_ns"] > 0
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_candidate_attestation_matches_referenced_rules_and_lowered_work(tmp_path, stale):
+    provider = LocalCandidateProvider(
+        CandidateBatchIdentity("synthetic-candidates", "1", "heads"),
+        ("left",),
+        (LocalCandidatePattern("left", "abc", ()),),
+    )
+    doc = mapping(settings_digest="0" * 64 if stale else provider.settings_digest)
+    doc["models"]["reader"]["tokens"] = {
+        "adapter": "fake",
+        "endpoint": None,
+        "extraction": {"count": "count"},
+    }
+    config = QuarryConfig.from_mapping(doc, tmp_path, require_rules=False)
+    config = replace(config, safety_limits=SafetyLimits(rule_timeout=None))
+    backend = ModelInferenceBackend(
+        config,
+        adapters={"registered": provider, "fake": ModelAdapter()},
+        rate_limiter=NoWaitLimiter(),
+    )
+    options = {"runtime_config": config, "model_inference_backend": backend}
+    candidate = (
+        'rule "Read" condition: any s in model("reader").spans(trim(messages, 8), 0.5) where true'
+    )
+
+    try:
+        if stale:
+            compiled = compile_policy('rule "Read" condition: true', **options)
+            restored = load_compiled_policy(compiled.to_bytes(), **options)
+            assert restored.scan(DATA).rule_matches == ["Read"]
+            with pytest.raises(ConfigurationError, match="registered capability identity"):
+                compile_policy(candidate, **options)
+        else:
+            compiled = compile_policy(candidate, **options)
+            for policy in (compiled, load_compiled_policy(compiled.to_bytes(), **options)):
+                result = policy.scan(DATA)
+                assert result.is_complete, result.evaluation_errors
+                assert result.rule_matches == ["Read"]
     finally:
         provider.close()

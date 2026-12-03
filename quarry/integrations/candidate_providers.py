@@ -231,7 +231,7 @@ def require_candidate_provider(model, adapters):
     return provider
 
 
-def registered_local_candidate_aliases(config, backend=None, adapters=None):
+def registered_local_candidate_aliases(config, backend=None, adapters=None, *, referenced):
     """Attest native registrations without invoking host properties or callbacks."""
     from types import MethodType
 
@@ -251,9 +251,11 @@ def registered_local_candidate_aliases(config, backend=None, adapters=None):
     else:
         return frozenset()
     aliases = []
-    for alias, model in models.items():
+    for alias in sorted(referenced):
+        model = models.get(alias)
         if (
-            type(model.spans) is CandidateSpanConfig
+            model is not None
+            and type(model.spans) is CandidateSpanConfig
             and type(adapters.get(model.adapter)) is LocalCandidateProvider
         ):
             require_candidate_provider(model, adapters)

@@ -44,7 +44,7 @@ from quarry.engine.atoms import (
     ModelExpression,
     StringSemantics,
     is_message_group_expression,
-    model_expression_local_candidates_only,
+    minimum_model_expression_cost,
     model_expression_requires_model,
     validate_constructed_message_graph,
     validate_model_expression,
@@ -650,18 +650,10 @@ def _atom_from_wire(raw: object, index: int, local_candidate_aliases=frozenset()
     try:
         kwargs["domain"] = AtomDomain(value["domain"])
         kwargs["cost"] = Cost(value["cost"])
-        if (
-            model_expression is not None
-            and model_expression_requires_model(model_expression)
-            and kwargs["cost"] is not Cost.LLM
-            and not (
-                kwargs["cost"] is Cost.MODEL
-                and model_expression_local_candidates_only(
-                    model_expression, local_candidate_aliases
-                )
-            )
-        ):
-            raise ValueError("model expressions that call a model require LLM cost")
+        if model_expression is not None:
+            minimum_cost = minimum_model_expression_cost(model_expression, local_candidate_aliases)
+            if minimum_cost is not Cost.PURE and kwargs["cost"] not in {minimum_cost, Cost.LLM}:
+                raise ValueError("atom cost cannot hide work done by its model expression")
         checked_semantics = dict(semantics)
         checked_semantics["checks"] = tuple(
             _list(semantics["checks"], f"{name}.string_semantics.checks")
@@ -1556,7 +1548,9 @@ def load_compiled_policy(
         from quarry.integrations.candidate_providers import registered_local_candidate_aliases
 
         local_candidate_aliases = registered_local_candidate_aliases(
-            runtime_config or QuarryConfig(config_version=config_version), model_inference_backend
+            runtime_config or QuarryConfig(config_version=config_version),
+            model_inference_backend,
+            referenced=_mapping(value["models"], "models"),
         )
         artifact = _artifact_from_wire(
             rule_value["artifact"],

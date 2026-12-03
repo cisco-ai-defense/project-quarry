@@ -52,6 +52,7 @@ from quarry.engine.atoms import (
     ModelExpression,
     StringSemantics,
     make_atom,
+    minimum_model_expression_cost,
     model_expression_requires_model,
     validate_constructed_message_graph,
     validate_model_expression,
@@ -1926,42 +1927,8 @@ class _Compiler:
             expression,
             surface,
             event_bound=event_bound,
-            cost=self._model_predicate_cost(node),
+            cost=minimum_model_expression_cost(expression, self._local_candidate_aliases),
         )
-
-    def _model_predicate_cost(self, node) -> Cost:
-        if not self._contains_model_call(node, service_only=True):
-            return Cost.PURE
-        nodes = tuple(walk_condition_nodes(node))
-        calls = [current for current in nodes if isinstance(current, ModelCall)]
-        if (
-            calls
-            and all(
-                call.operation == "spans" and call.alias in self._local_candidate_aliases
-                for call in calls
-            )
-            and not any(
-                isinstance(current, FunctionCall)
-                and (
-                    current.name in _EXTERNAL_FUNCS
-                    or current.name in _REFUSAL_GUARDS
-                    or (
-                        current.name == "_transform"
-                        and len(current.args) == 2
-                        and isinstance(current.args[1], Literal)
-                        and isinstance(current.args[1].value, str)
-                        and type(self._transforms.get(current.args[1].value))
-                        is ModelTransformConfig
-                    )
-                )
-                for current in nodes
-            )
-        ):
-            # The runtime attests explicit native local span capabilities. This
-            # orders their finite work before service work, while retaining every
-            # existing model-expression type and local-purity restriction.
-            return Cost.MODEL
-        return Cost.LLM
 
     def _mint_model_expression(
         self,
