@@ -71,7 +71,11 @@ from quarry.integrations.model_expression import (
 )
 from quarry.integrations.model_usage import model_call_budget
 from quarry.integrations.rate_limiter import LLMRateLimiter
-from quarry.integrations.resources import ResourceManager, ResourcePreparationError
+from quarry.integrations.resources import (
+    ResourceManager,
+    ResourcePreparationError,
+    requirements_from_artifact,
+)
 from quarry.language.runtime import (
     rejected_call_guidance,
     suggest_function_names,
@@ -533,6 +537,10 @@ class DSLScanner:
             name: label_called_rule_artifact(artifact, rules[name])
             for name, artifact in compiled_rules.items()
         }
+        if entry_rule is not None:
+            # Folding can remove authored references before the prepared artifact
+            # is validated or serialized. Bind the executable entry's requirements.
+            resource_requirements = requirements_from_artifact(compiled_rules[entry_rule])
 
         return _InitialGeneration(
             rules=rules,
