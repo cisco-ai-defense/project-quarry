@@ -44,6 +44,13 @@ A public-rule import checks its argument as that rule's messages. Local `as` ali
 
 Only sections read by selected rules are validated. A bad section fails rules that read it while other rules retain their verdicts. An unknown top-level key makes the scan invalid. Each read section and the chat have their own size and nesting limits.
 
+Tool argument strings retain their original text. Rules that only read a tool name or its
+position can evaluate without decoding that string. Named-field readers treat freeform or
+non-object argument text as missing fields. Decoded values that violate limits, such as
+non-finite numbers, fail the rule that reads those fields while unrelated rules keep their
+verdicts. Structural input checks and argument byte limits still apply before evaluation.
+
+
 For declared-input scans, plugin decision paths hash only the rule's selected, validated data. Unread sections do not change `conversation_sha256`; it is null when the selected data cannot be safely hashed.
 
 ## Text spans

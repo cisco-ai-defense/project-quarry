@@ -2361,10 +2361,17 @@ class ModelInferenceBackend:
         async def local_request(*, timeout):
             try:
                 async with asyncio.timeout(timeout):
-                    raw = await _invoke_transform_adapter(
-                        name,
-                        lambda: adapter.transform(settings, deepcopy(snapshot), timeout=timeout),
-                    )
+                    try:
+                        raw = await _invoke_transform_adapter(
+                            name,
+                            lambda: adapter.transform(
+                                settings, deepcopy(snapshot), timeout=timeout
+                            ),
+                        )
+                    except TimeoutError as exc:
+                        # An adapter-raised timeout belongs to the shared work. A caller's
+                        # deadline cancels the body and raises from the surrounding context.
+                        raise transform_error(name, "timeout", "adapter timed out") from exc
                     raise_if_evaluation_expired()
                     return keep_transform(raw, snapshot, name)
             except (QuarryError, QuarryTimeoutError, TimeoutError):

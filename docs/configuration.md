@@ -313,9 +313,9 @@ resolution, models use the same strict validation and immutable runtime represen
 written-out aliases.
 
 Prepared policies bind registered transforms to their complete reviewed definition. This layer
-uses compiler 12 and compiled-policy format 9. Policies from earlier compiler versions or formats
-must be recompiled from their saved rule source. Format 9 records transform resource requirements;
-compiler 12 applies occurrence-specific message selection and rewrite admission.
+uses compiler 13 and compiled-policy format 9. Recompile artifacts from earlier compiler versions or
+formats from their saved rule source. Format 9 records transform resource requirements. Compiler 13
+retains occurrence-specific message selection and binds decoded tool arguments to the rule that reads them.
 
 Adapter diagnostics omit host exception messages and arbitrary exception details. Known retry
 and refusal codes are retained so model accounting and recovery still apply.
