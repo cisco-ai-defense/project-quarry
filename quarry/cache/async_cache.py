@@ -199,8 +199,10 @@ class SlidingTTLCache(MutableMapping):
             del self[key]
 
 
-_SAFE_SHALLOW_TYPES = frozenset(
-    {
+# Compare exact types by identity. Class hashing and equality can run metaclass code.
+_SAFE_SHALLOW_TYPE_IDS = frozenset(
+    id(kind)
+    for kind in (
         type(None),
         bool,
         int,
@@ -217,15 +219,16 @@ _SAFE_SHALLOW_TYPES = frozenset(
         array.array,
         memoryview,
         SimpleNamespace,
-    }
+    )
 )
-_BUFFER_OWNERS_WITH_OWN_SIZE = frozenset({bytes, bytearray, array.array})
+_BUFFER_OWNER_TYPE_IDS = frozenset(map(id, (bytes, bytearray, array.array)))
+_TYPE_MRO = type.__dict__["__mro__"]
+_TYPE_NAMESPACE = type.__dict__["__dict__"]
 
 
 def _shallow_bytes(value: Any) -> int:
-    """Return a shallow runtime size without invoking a user-defined ``__sizeof__``."""
-
-    if type(value) in _SAFE_SHALLOW_TYPES:
+    """Size an object without invoking user-defined type or sizing hooks."""
+    if id(type(value)) in _SAFE_SHALLOW_TYPE_IDS:
         return sys.getsizeof(value)
     return object.__sizeof__(value)
 
@@ -282,6 +285,7 @@ def _result_bytes_bounded(value: Any, limit: int, overflow: int) -> int:
         if identity in seen:
             continue
         seen.add(identity)
+        kind = type(item)
         try:
             total += _shallow_bytes(item)
         except (TypeError, ValueError, OverflowError):
@@ -289,12 +293,11 @@ def _result_bytes_bounded(value: Any, limit: int, overflow: int) -> int:
         if total > limit:
             return overflow
 
-        kind = type(item)
         if kind is dict:
             for key, child in dict.items(item):
                 if not add(key) or not add(child):
                     return overflow
-        elif kind in (list, tuple, set, frozenset):
+        elif kind is list or kind is tuple or kind is set or kind is frozenset:
             for child in item:
                 if not add(child):
                     return overflow
@@ -302,7 +305,7 @@ def _result_bytes_bounded(value: Any, limit: int, overflow: int) -> int:
             owner = item.obj
             if not add(owner):
                 return overflow
-            if type(owner) not in _BUFFER_OWNERS_WITH_OWN_SIZE:
+            if id(type(owner)) not in _BUFFER_OWNER_TYPE_IDS:
                 previous = buffer_bytes.get(id(owner), 0)
                 visible = item.nbytes
                 if visible > previous:
@@ -310,46 +313,46 @@ def _result_bytes_bounded(value: Any, limit: int, overflow: int) -> int:
                     buffer_bytes[id(owner)] = visible
                     if total > limit:
                         return overflow
-        elif kind in _SAFE_SHALLOW_TYPES and kind is not SimpleNamespace:
+        elif id(kind) in _SAFE_SHALLOW_TYPE_IDS and kind is not SimpleNamespace:
             continue
         else:
             namespace = None
             if kind is SimpleNamespace:
                 namespace = object.__getattribute__(item, "__dict__")
             else:
-                # Inspect the class dictionaries through ``type`` itself, bypassing a custom
-                # metaclass. Only dataclass-marked instances expose their stored fields.
-                owners = type.__getattribute__(kind, "__mro__")
-                owner_namespaces = []
+                # Read the native descriptors directly so a metaclass cannot intercept
+                # __mro__ or __dict__. Inspect exact string keys to avoid custom equality.
+                state_descriptor = None
+                slot_descriptors = []
                 dataclass_instance = False
-                for owner in owners:
-                    if not spend_reference():
-                        return overflow
-                    owner_namespace = type.__getattribute__(owner, "__dict__")
-                    owner_namespaces.append(owner_namespace)
-                    dataclass_instance |= "__dataclass_fields__" in owner_namespace
+                for owner in _TYPE_MRO.__get__(kind):
+                    for key, descriptor in _TYPE_NAMESPACE.__get__(owner).items():
+                        if not spend_reference():
+                            return overflow
+                        if type(key) is str:
+                            if key == "__dataclass_fields__":
+                                dataclass_instance = True
+                            elif (
+                                key == "__dict__"
+                                and state_descriptor is None
+                                and type(descriptor) is GetSetDescriptorType
+                            ):
+                                state_descriptor = descriptor
+                        if type(descriptor) is MemberDescriptorType:
+                            slot_descriptors.append(descriptor)
                 if dataclass_instance:
-                    # Read instance state only through the interpreter's C descriptor. A class
-                    # may define a property named ``__dict__``; sizing must not execute it.
-                    for owner_namespace in owner_namespaces:
-                        state_descriptor = owner_namespace.get("__dict__")
-                        if type(state_descriptor) is GetSetDescriptorType:
-                            candidate = state_descriptor.__get__(item, kind)
-                            if type(candidate) is dict:
-                                namespace = candidate
-                            break
-                    for owner_namespace in owner_namespaces:
-                        for descriptor in owner_namespace.values():
-                            if not spend_reference():
-                                return overflow
-                            if type(descriptor) is not MemberDescriptorType:
-                                continue
-                            try:
-                                child = descriptor.__get__(item, kind)
-                            except AttributeError:
-                                continue
-                            if not add(child):
-                                return overflow
+                    # Only read instance state through native descriptors.
+                    if state_descriptor is not None:
+                        candidate = state_descriptor.__get__(item, kind)
+                        if type(candidate) is dict:
+                            namespace = candidate
+                    for descriptor in slot_descriptors:
+                        try:
+                            child = descriptor.__get__(item, kind)
+                        except AttributeError:
+                            continue
+                        if not add(child):
+                            return overflow
             if namespace is not None and not add(namespace):
                 return overflow
     return total
