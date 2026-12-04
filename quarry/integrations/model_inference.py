@@ -30,6 +30,7 @@ import random
 import re
 import string
 import sys
+import traceback
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
@@ -61,6 +62,7 @@ from quarry.integrations.message_ranges import (
 from quarry.integrations.message_readability import require_model_messages
 from quarry.integrations.model_usage import (
     RETRYABLE_ERROR_CODES,
+    ModelPreparationFailure,
     ModelRetryHistory,
     ModelUsage,
     track_model_call,
@@ -2509,30 +2511,43 @@ class ModelInferenceBackend:
         transform reply before cache admission; its version is part of the caller's key.
         """
 
-        send = getattr(adapter, method) if dispatch is None else dispatch
         retry_history = ModelRetryHistory()
 
         async def request(*, timeout: float | None) -> Any:
-            try:
-                arguments = payload()
-            except LLMError as exc:
-                raise _attributed_failure(
-                    exc.message, exc, model_id, private_model=rate_limit_model
-                ) from exc
+            def prepare_attempt():
+                # Construct a fresh payload for each retry. A host adapter may mutate it.
+                try:
+                    arguments = payload()
+                except LLMError as exc:
+                    raise _attributed_failure(
+                        exc.message, exc, model_id, private_model=rate_limit_model
+                    ) from exc
+                send = getattr(adapter, method) if dispatch is None else dispatch
 
-            async def invoke(attempt_timeout):
-                response = send(model, *arguments, timeout=attempt_timeout)
-                return await response if inspect.isawaitable(response) else response
+                async def invoke(attempt_timeout):
+                    response = send(model, *arguments, timeout=attempt_timeout)
+                    return await response if inspect.isawaitable(response) else response
+
+                return invoke
+
+            async def invoke_unprepared(attempt_timeout):
+                return await prepare_attempt()(attempt_timeout)
 
             try:
                 response = await self._send(
                     model_id,
                     rate_limit_model,
-                    invoke,
+                    invoke_unprepared,
                     operation_name=public_model_operation(method),
                     timeout=timeout,
                     retry_history=retry_history,
+                    attempt_factory=prepare_attempt,
                 )
+                if isinstance(response, ModelPreparationFailure):
+                    # Preparation did not invoke an adapter. Preserve its original failure
+                    # outside provider retry/normalization and release finished host frames.
+                    traceback.clear_frames(response.error.__traceback__)
+                    raise response.error
             except LLMError as exc:
                 reason = _refusal_reason(exc) if refusals else None
                 if reason is None:
@@ -2634,6 +2649,7 @@ class ModelInferenceBackend:
         operation_name: ModelOperation,
         timeout: float | None,
         retry_history: ModelRetryHistory,
+        attempt_factory: Callable[[], Callable[[float | None], Awaitable[Any]]] | None = None,
     ) -> Any:
         """Run one logical model call and normalize its final provider failure."""
 
@@ -2646,6 +2662,7 @@ class ModelInferenceBackend:
                     operation_name=operation_name,
                     timeout=timeout,
                     retry_history=retry_history,
+                    attempt_factory=attempt_factory,
                 )
         except LLMError as exc:
             # Adapters know the physical provider model, while authored rules know only the

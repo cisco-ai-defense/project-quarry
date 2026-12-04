@@ -38,6 +38,14 @@ from quarry.types.exceptions import LLMError
 
 T = TypeVar("T")
 
+
+@dataclass(frozen=True)
+class ModelPreparationFailure:
+    """Carry an unsent payload failure outside provider retry/error normalization."""
+
+    error: Exception
+
+
 RETRYABLE_ERROR_CODES = frozenset(
     {
         "connection",
@@ -159,7 +167,8 @@ class ModelUsage:
         operation_name: ModelOperation = "complete",
         timeout: float | None = None,
         retry_history: ModelRetryHistory | None = None,
-    ) -> T:
+        attempt_factory: Callable[[], Callable[[float | None], Awaitable[T]]] | None = None,
+    ) -> T | ModelPreparationFailure:
         """Run sequential attempts until success, a final error, or timeout.
 
         The caller timeout and active rule deadline form one logical-call
@@ -177,6 +186,7 @@ class ModelUsage:
                 budget_alias=budget_alias,
                 operation_name=operation_name,
                 retry_history=history,
+                attempt_factory=attempt_factory,
             )
 
         active_evaluation = current_evaluation_deadline()
@@ -199,7 +209,7 @@ class ModelUsage:
             attempt_timeout = asyncio.timeout(remaining)
             try:
                 async with attempt_timeout:
-                    return await self._attempt(
+                    result = await self._attempt(
                         model,
                         operation,
                         deadline=deadline,
@@ -207,7 +217,20 @@ class ModelUsage:
                         operation_name=operation_name,
                         evaluation_timeout_message=evaluation_timeout_message,
                         retry_history=history,
+                        attempt_factory=attempt_factory,
                     )
+                    if isinstance(result, ModelPreparationFailure):
+                        return result
+                    # Host callbacks may finish without yielding to the timeout task.
+                    # Include adapter work and limiter cleanup before accepting success.
+                    self._remaining(
+                        deadline,
+                        name,
+                        evaluation_timeout_message,
+                        history.last_failure,
+                        history.failed_attempts,
+                    )
+                    return result
             except TimeoutError as exc:
                 # Preserve the scanner's error type when this inner timer is
                 # enforcing the same rule deadline.
@@ -256,10 +279,11 @@ class ModelUsage:
         operation_name: ModelOperation = "complete",
         evaluation_timeout_message: str | None = None,
         retry_history: ModelRetryHistory | None = None,
-    ) -> T:
+        attempt_factory: Callable[[], Callable[[float | None], Awaitable[T]]] | None = None,
+    ) -> T | ModelPreparationFailure:
         """Acquire one limiter ticket and invoke one physical attempt."""
 
-        async def invoke() -> T:
+        async def invoke() -> T | ModelPreparationFailure:
             remaining = None
             if deadline is not None:
                 history = retry_history if retry_history is not None else ModelRetryHistory()
@@ -272,8 +296,27 @@ class ModelUsage:
                 )
             budget = _current_model_call_budget.get()
             if budget is not None:
+                budget.check(budget_alias or model)
+            attempt = operation
+            if attempt_factory is not None:
+                try:
+                    attempt = attempt_factory()
+                except Exception as error:
+                    return ModelPreparationFailure(error)
+                # A synchronous payload factory can use the budget without yielding to
+                # the timeout task. Check again before charging or starting the adapter.
+                if deadline is not None:
+                    history = retry_history if retry_history is not None else ModelRetryHistory()
+                    remaining = self._remaining(
+                        deadline,
+                        budget_alias or model,
+                        evaluation_timeout_message,
+                        history.last_failure,
+                        history.failed_attempts,
+                    )
+            if budget is not None:
                 budget.consume(budget_alias or model, operation_name)
-            return await operation(remaining)
+            return await attempt(remaining)
 
         if self.rate_limiter is None:
             return await invoke()
