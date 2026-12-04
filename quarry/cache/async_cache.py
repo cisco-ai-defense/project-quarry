@@ -187,6 +187,11 @@ class SlidingTTLCache(MutableMapping):
         self._sizes.clear()
         self._byte_total = 0
 
+    def _peek(self, key: Any, default: Any) -> Any:
+        """Inspect identity for invalidation without refreshing a different reply's TTL."""
+        entry = self._entries.get(key)
+        return default if entry is None else entry[0]
+
     def clear_results(self) -> None:
         """Drop completed results while retaining calls that are still running."""
 
@@ -539,12 +544,19 @@ class AsyncFunctionCache:
             finally:
                 await self._leave(pending)
 
-    def forget(self, key: bytes) -> None:
+    def forget(self, key: bytes, *, expected: Any = _MISSING) -> None:
         """Drop the result kept under ``key``, so the next caller calls again; a call
-        running under it is kept."""
+        running under it is kept. With ``expected``, invalidate only that physical reply,
+        without touching a replacement reply's expiry or recency."""
 
         with self._lock:
-            if not isinstance(self._store.get(key), _Pending):
+            store = self._store
+            value = (
+                store._peek(key, _MISSING)
+                if expected is not _MISSING and isinstance(store, SlidingTTLCache)
+                else store.get(key, _MISSING)
+            )
+            if not isinstance(value, _Pending) and (expected is _MISSING or value is expected):
                 self._store.pop(key, None)
 
     def _start(
