@@ -1,5 +1,5 @@
 {
-  "compiler_version": "compiler-9-tool-readability",
+  "compiler_version": "compiler-10-tool-readability",
   "examples": [
     {
       "checks": [],
@@ -322,6 +322,24 @@
       "checks": [
         {
           "expected_match": true,
+          "input_path": "examples/public-rule-call.matching.json"
+        },
+        {
+          "expected_match": false,
+          "input_path": "examples/public-rule-call.non_matching.json"
+        }
+      ],
+      "covered_item_ids": [
+        "construct:imports"
+      ],
+      "id": "example:public-rule-call",
+      "requires_backend": false,
+      "rule_path": "examples/public-rule-call.rule"
+    },
+    {
+      "checks": [
+        {
+          "expected_match": true,
           "input_path": "examples/span-inside.matching.json"
         },
         {
@@ -335,6 +353,25 @@
       "id": "example:span-inside",
       "requires_backend": false,
       "rule_path": "examples/span-inside.rule"
+    },
+    {
+      "checks": [
+        {
+          "expected_match": true,
+          "input_path": "examples/span-lists.matching.json"
+        },
+        {
+          "expected_match": false,
+          "input_path": "examples/span-lists.non_matching.json"
+        }
+      ],
+      "covered_item_ids": [
+        "compiler_form:outermost",
+        "compiler_form:union"
+      ],
+      "id": "example:span-lists",
+      "requires_backend": false,
+      "rule_path": "examples/span-lists.rule"
     },
     {
       "checks": [
@@ -1160,6 +1197,43 @@
       "syntax": "model_split(\"alias\", messages, max_input_tokens)"
     },
     {
+      "allowed_uses": [
+        "condition",
+        "comprehension_source",
+        "comprehension_body"
+      ],
+      "compiler_tags": [],
+      "deprecated": false,
+      "description": "Keep spans that no other span in the list contains, in text order.",
+      "id": "compiler_form:outermost",
+      "implicit_receiver_count": 0,
+      "kind": "compiler_form",
+      "name": "outermost",
+      "parameters": [
+        {
+          "accepted_types": [
+            "collection<span>"
+          ],
+          "allowed_values": [],
+          "default": null,
+          "field_only": false,
+          "literal_only": false,
+          "maximum": null,
+          "minimum": null,
+          "name": "spans",
+          "required": true,
+          "variadic": false
+        }
+      ],
+      "replacement": null,
+      "resource_group": null,
+      "return_type": "collection<span>",
+      "signature": "outermost(spans: collection<span>) -> collection<span>",
+      "source": "quarry.engine.compiler._Compiler._bind_outermost",
+      "summary": "Keep spans that no other span in the list contains, in text order.",
+      "syntax": "outermost(spans)"
+    },
+    {
       "allowed_uses": [],
       "compiler_tags": [],
       "deprecated": false,
@@ -1227,6 +1301,57 @@
       "source": "quarry.types.text_resources.TextRef",
       "summary": "Refer to configured policy text by its exact resource name.",
       "syntax": null
+    },
+    {
+      "allowed_uses": [
+        "condition",
+        "comprehension_source",
+        "comprehension_body"
+      ],
+      "compiler_tags": [],
+      "deprecated": false,
+      "description": "Combine two span lists in text order, keeping equal spans once.",
+      "id": "compiler_form:union",
+      "implicit_receiver_count": 0,
+      "kind": "compiler_form",
+      "name": "union",
+      "parameters": [
+        {
+          "accepted_types": [
+            "collection<span>"
+          ],
+          "allowed_values": [],
+          "default": null,
+          "field_only": false,
+          "literal_only": false,
+          "maximum": null,
+          "minimum": null,
+          "name": "first",
+          "required": true,
+          "variadic": false
+        },
+        {
+          "accepted_types": [
+            "collection<span>"
+          ],
+          "allowed_values": [],
+          "default": null,
+          "field_only": false,
+          "literal_only": false,
+          "maximum": null,
+          "minimum": null,
+          "name": "second",
+          "required": true,
+          "variadic": false
+        }
+      ],
+      "replacement": null,
+      "resource_group": null,
+      "return_type": "collection<span>",
+      "signature": "union(first: collection<span>, second: collection<span>) -> collection<span>",
+      "source": "quarry.engine.compiler._Compiler._bind_union",
+      "summary": "Combine two span lists in text order, keeping equal spans once.",
+      "syntax": "union(spans, spans)"
     },
     {
       "description": "Add two numeric values.",
@@ -1469,6 +1594,16 @@
       "syntax": "comparison: in_expr \">=\" in_expr"
     },
     {
+      "description": "Name public rules to call on a messages value in `condition:`.",
+      "handler": "imports_block",
+      "id": "construct:imports",
+      "kind": "construct",
+      "name": "imports",
+      "source": "quarry.dsl.transformer.DSLTransformer.imports_block",
+      "summary": "Name public rules to call on a messages value in `condition:`.",
+      "syntax": "imports_block: \"imports:\" import_group+"
+    },
+    {
       "description": "Test whether one span is covered by a span from the right-hand list.",
       "handler": "inside_op",
       "id": "construct:inside",
@@ -1626,7 +1761,7 @@
       "name": "rule",
       "source": "quarry.dsl.transformer.DSLTransformer.rule",
       "summary": "Define one named rule with a required condition and optional metadata, strings, variables, parameters, and typed collection output.",
-      "syntax": "rule: \"rule\" STRING metadata_block? strings_block? variables_block? parameters_block? \"condition:\" condition collect_block?"
+      "syntax": "rule: \"rule\" STRING imports_block? metadata_block? strings_block? variables_block? parameters_block? \"condition:\" condition collect_block?"
     },
     {
       "description": "Select one collection item by position, such as `messages[-1]`.\n\nNegative positions count backward from the end of the collection.",
@@ -3342,6 +3477,15 @@
       "source": "quarry.dsl.syntax.TOKEN_RECORDS",
       "spelling": "if",
       "summary": "Quarry operator `if`."
+    },
+    {
+      "category": "block_keyword",
+      "id": "token:imports",
+      "kind": "token",
+      "reserved_for_variables": false,
+      "source": "quarry.dsl.syntax.TOKEN_RECORDS",
+      "spelling": "imports:",
+      "summary": "Quarry block keyword `imports:`."
     },
     {
       "category": "operator",

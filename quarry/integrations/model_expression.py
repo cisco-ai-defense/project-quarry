@@ -19,11 +19,12 @@
 from __future__ import annotations
 
 import asyncio
+import heapq
 import json
 import math
 import uuid
 from bisect import bisect_right
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass, field, replace
 from itertools import accumulate, chain
 from types import MethodType
@@ -217,7 +218,7 @@ async def evaluate_model_expression(
         places = _view_spans(context.conversation.messages, value).items
         return places[0].value if places else MISSING
     if kind == "span_filter":
-        source, local, model = expression.children
+        source = expression.children[0]
         spans = await evaluate_model_expression(
             source,
             context,
@@ -229,59 +230,36 @@ async def evaluate_model_expression(
         )
         if not isinstance(spans, CollectionResult):
             raise TypeError("a span filter requires a span collection")
+        _check_span_limit(context, len(spans.items), "span filter input")
         survivors = []
         for item in spans.items:
-            scope = {**environment, str(expression.value): item.value}
-            if not truth(
-                await evaluate_model_expression(
-                    local,
-                    context,
-                    event=event,
-                    bindings=scope,
-                    trace=trace,
-                    regex_backend=regex_backend,
-                )
+            if await _span_filter_holds(
+                expression, item.value, context, event, environment, trace, regex_backend
             ):
-                continue
-            if model.kind != "absent" and not truth(
-                await evaluate_model_expression(
-                    model,
-                    context,
-                    event=event,
-                    bindings=scope,
-                    trace=trace,
-                    regex_backend=regex_backend,
-                )
-            ):
-                continue
-            survivors.append(item)
+                survivors.append(item)
         return replace(spans, items=tuple(survivors))
     if kind in {"span_any", "span_all"}:
         source, predicate = expression.children
-        spans = await evaluate_model_expression(
-            source,
-            context,
-            event=event,
-            bindings=environment,
-            trace=trace,
-            regex_backend=regex_backend,
-        )
-        if not isinstance(spans, CollectionResult):
-            raise TypeError("a span quantifier requires a span collection")
         wanted = kind == "span_any"
-        for item in spans.items:
+        variable = str(expression.value)
+        async for span in _stream_quantifier_spans(
+            source, context, event, environment, trace, regex_backend
+        ):
+            raise_if_evaluation_expired()
             held = truth(
                 await evaluate_model_expression(
                     predicate,
                     context,
                     event=event,
-                    bindings={**environment, str(expression.value): item.value},
+                    bindings={**environment, variable: span},
                     trace=trace,
                     regex_backend=regex_backend,
                 )
             )
+            raise_if_evaluation_expired()
             if held is wanted:
                 return wanted
+        raise_if_evaluation_expired()
         return not wanted
     if kind == "outermost":
         spans = await evaluate_model_expression(
@@ -295,6 +273,7 @@ async def evaluate_model_expression(
         )
         if not isinstance(spans, CollectionResult):
             raise TypeError("outermost() requires a span collection")
+        _check_span_limit(context, len(spans.items), "outermost() input")
         return replace(spans, items=tuple(_outermost_spans(spans.items)))
     if kind == "union":
         lists = [
@@ -311,7 +290,11 @@ async def evaluate_model_expression(
         ]
         if not all(isinstance(spans, CollectionResult) for spans in lists):
             raise TypeError("union requires span collections")
-        return _union_spans(lists)
+        for spans in lists:
+            _check_span_limit(context, len(spans.items), "union() input")
+        combined = _union_spans(lists)
+        _check_span_limit(context, len(combined.items), "union() result")
+        return combined
     if kind == "extract_windows":
         return await _evaluate_extract_windows(
             expression, context, event, environment, trace, regex_backend
@@ -377,8 +360,26 @@ async def evaluate_model_expression(
     if kind == "as_messages":
         # A conversation message where messages are expected: the view of the conversation that
         # holds only that message, or none when the message does not exist.
+        selected = expression.children[0]
+        if selected.kind == "index":
+            # Keep the owning view: its offsets can differ from root ordinals,
+            # and a constructed transcript has its own root entirely.
+            source = await evaluate_model_expression(
+                selected.children[0],
+                context,
+                event=event,
+                bindings=environment,
+                trace=trace,
+                regex_backend=regex_backend,
+            )
+            if not isinstance(source, Messages):
+                raise TypeError("a message promotion requires a Messages source")
+            index = int(cast(int, selected.value))
+            if index < 0:
+                index += len(source)
+            return source[index : index + 1] if 0 <= index < len(source) else source[0:0]
         message = await evaluate_model_expression(
-            expression.children[0],
+            selected,
             context,
             event=event,
             bindings=environment,
@@ -388,7 +389,15 @@ async def evaluate_model_expression(
         transcript = context.conversation.messages
         if message is MISSING:
             return transcript[0:0]
-        return transcript[message.message_index : message.message_index + 1]
+        if not isinstance(message, Message):
+            raise TypeError("a message promotion requires a message")
+        ordinal = message.message_index
+        if (
+            not transcript._contains_root_ordinal(ordinal)
+            or transcript._message_at(ordinal) is not message
+        ):
+            raise ValueError("a promoted message is not present in the current transcript")
+        return transcript._select_ordinals((ordinal,))
     if kind == "slice":
         base = await evaluate_model_expression(
             expression.children[0],
@@ -892,9 +901,17 @@ async def _span_source_texts(
     return _view_source_texts(context.conversation.messages, view)
 
 
-async def _evaluate_string_spans(
-    expression, context, event, environment, trace, regex_backend, extraction_tails=None
-):
+async def _pattern_spans(
+    expression,
+    context,
+    event,
+    environment,
+    trace,
+    regex_backend,
+    *,
+    ordered=False,
+    extraction_tails=None,
+) -> AsyncIterator[Span]:
     text_source, *pattern_sources = expression.children
     texts = await _span_source_texts(text_source, context, event, environment, trace, regex_backend)
     pattern_sets = [
@@ -904,44 +921,199 @@ async def _evaluate_string_spans(
     patterns = [
         (pattern, Modifiers.from_flags(flags)) for names, flags in pattern_sets for pattern in names
     ]
-    producer = str(expression.value)
-    run_uuid = uuid.uuid4()
-    items = []
+    matches = _match_text_spans(texts, patterns, regex_backend, context, extraction_tails)
+    if ordered and not _span_texts_are_ordered(texts):
+        # A transformed or reordered source can map matches backwards. It must be sorted
+        # before an ordered consumer can decide which span to return first.
+        found = []
+        async for span in matches:
+            _check_span_limit(context, len(found) + 1, f"{expression.value}.spans() spans")
+            found.append(span)
+        found.sort(key=_containment_ends)
+        raise_if_evaluation_expired()
+        for span in found:
+            yield span
+    else:
+        async for span in matches:
+            yield span
+
+
+def _span_texts_are_ordered(texts: list[SourceText]) -> bool:
+    previous_end = None
+    for text in texts:
+        raise_if_evaluation_expired()
+        if not isinstance(text.origin, Place):
+            return False
+        start, end = _containment_ends(text.span(0, len(text.text)))
+        # Precision tie-breakers describe matched bounds; text order uses the offsets alone.
+        if previous_end is not None and start[:-1] < previous_end:
+            return False
+        previous_end = end[:-1]
+    return True
+
+
+async def _match_text_spans(
+    texts, patterns, regex_backend, context, extraction_tails
+) -> AsyncIterator[Span]:
     pacer = Pacer(every=64)
     for text in texts:
         raise_if_evaluation_expired()
         counts: dict[int, int] = {}
         for (begin, end), matched in matching_patterns(text.text, patterns, regex=regex_backend):
             if pacer.due():
-                raise_if_evaluation_expired()
                 await asyncio.sleep(0)
-            if extraction_tails is not None:
-                raise_if_evaluation_expired()
-                if _past_extract_match_limit(counts, matched):
-                    _check_span_limit(context, len(extraction_tails) + 1, "text.extract() tails")
-                    extraction_tails.append(text.rest(text.span(begin, end)))
-                    break
-            _check_span_limit(context, len(items) + 1, f"{producer}.spans() spans")
-            span = text.span(begin, end)
-            identity = json.dumps(
-                [
-                    producer,
-                    span.position,
-                    span.field,
-                    span.start,
-                    span.end_position,
-                    span.end_field,
-                    span.end,
-                    *(span._found or ()),
-                ]
-            )
-            items.append(ResultItem(item_id=str(uuid.uuid5(run_uuid, identity)), value=span))
+            raise_if_evaluation_expired()
+            if extraction_tails is not None and _past_extract_match_limit(counts, matched):
+                _check_span_limit(context, len(extraction_tails) + 1, "text.extract() tails")
+                extraction_tails.append(text.rest(text.span(begin, end)))
+                break
+            yield text.span(begin, end)
+        raise_if_evaluation_expired()
+
+
+async def _evaluate_string_spans(
+    expression, context, event, environment, trace, regex_backend, extraction_tails=None
+):
+    producer = str(expression.value)
+    run_uuid = uuid.uuid4()
+    items = []
+    async for span in _pattern_spans(
+        expression,
+        context,
+        event,
+        environment,
+        trace,
+        regex_backend,
+        extraction_tails=extraction_tails,
+    ):
+        _check_span_limit(context, len(items) + 1, f"{producer}.spans() spans")
+        identity = json.dumps(
+            [
+                producer,
+                span.position,
+                span.field,
+                span.start,
+                span.end_position,
+                span.end_field,
+                span.end,
+                *(span._found or ()),
+            ]
+        )
+        items.append(ResultItem(item_id=str(uuid.uuid5(run_uuid, identity)), value=span))
     return CollectionResult(
         output_type="span_collection",
         category=None,
         source=ProducerRef(kind="pattern", name=producer, run_id=str(run_uuid)),
         items=tuple(items),
     )
+
+
+async def _span_filter_holds(expression, span, context, event, environment, trace, regex_backend):
+    _, local, model = expression.children
+    scope = {**environment, str(expression.value): span}
+    for test in (local, model):
+        if test.kind == "absent":
+            continue
+        raise_if_evaluation_expired()
+        if not truth(
+            await evaluate_model_expression(
+                test, context, event=event, bindings=scope, trace=trace, regex_backend=regex_backend
+            )
+        ):
+            return False
+    return True
+
+
+def _can_stream_in_order(expression: ModelExpression) -> bool:
+    if expression.kind == "string_spans":
+        return True
+    if expression.kind in {"span_filter", "outermost"}:
+        return _can_stream_in_order(expression.children[0])
+    return expression.kind == "union" and all(map(_can_stream_in_order, expression.children))
+
+
+async def _stream_quantifier_spans(
+    expression, context, event, environment, trace, regex_backend, *, ordered=False
+) -> AsyncIterator[Span]:
+    kind = expression.kind
+    children = expression.children
+    arguments = (context, event, environment, trace, regex_backend)
+    raise_if_evaluation_expired()
+    # A Boolean reader can consume pattern spans under the rule deadline without
+    # building a list. The collection limit still applies to materialized inputs.
+    if kind == "string_spans":
+        async for span in _pattern_spans(expression, *arguments, ordered=ordered):
+            yield span
+        return
+    if kind == "span_filter":
+        async for span in _stream_quantifier_spans(children[0], *arguments, ordered=ordered):
+            if await _span_filter_holds(expression, span, *arguments):
+                yield span
+        return
+    if kind == "union" and _can_stream_in_order(expression):
+        streams = [_stream_quantifier_spans(child, *arguments, ordered=True) for child in children]
+        async for span in _merge_span_streams(streams):
+            yield span
+        return
+    if kind == "outermost" and _can_stream_in_order(expression):
+        spans = _stream_quantifier_spans(children[0], *arguments, ordered=True)
+        async for span in _outermost_stream(spans):
+            yield span
+        return
+    spans = await evaluate_model_expression(
+        expression,
+        context,
+        event=event,
+        bindings=environment,
+        trace=trace,
+        regex_backend=regex_backend,
+    )
+    if not isinstance(spans, CollectionResult):
+        raise TypeError("a span quantifier requires a span collection")
+    _check_span_limit(context, len(spans.items), "span quantifier input")
+    for item in spans.items:
+        raise_if_evaluation_expired()
+        yield item.value
+
+
+async def _merge_span_streams(streams: list[AsyncIterator[Span]]) -> AsyncIterator[Span]:
+    # Only pattern-derived sources stream here. Their spans all have the same (absent) score.
+    heads = []
+    for index, stream in enumerate(streams):
+        head = await anext(stream, None)
+        if head is not None:
+            heapq.heappush(heads, (_containment_ends(head), index, head))
+    previous = None
+    seen: set[Span] = set()
+    while heads:
+        raise_if_evaluation_expired()
+        key, index, span = heapq.heappop(heads)
+        if key != previous:
+            seen.clear()
+            previous = key
+        if span not in seen:
+            seen.add(span)
+            yield span
+        head = await anext(streams[index], None)
+        if head is not None:
+            heapq.heappush(heads, (_containment_ends(head), index, head))
+
+
+async def _outermost_stream(spans: AsyncIterator[Span]) -> AsyncIterator[Span]:
+    best: tuple[_SpanPoint, _SpanPoint, Span] | None = None
+    furthest = None
+    async for span in spans:
+        raise_if_evaluation_expired()
+        start, end = _containment_ends(span)
+        if best is not None and start != best[0]:
+            if furthest is None or best[1] > furthest:
+                furthest = best[1]
+                yield best[2]
+            best = None
+        if best is None or end > best[1]:
+            best = start, end, span
+    if best is not None and (furthest is None or best[1] > furthest):
+        yield best[2]
 
 
 _SpanPoint = tuple[str, int, tuple[int, int, str], int, float]
@@ -965,7 +1137,9 @@ def _containment_ends(span: Span) -> tuple[_SpanPoint, _SpanPoint]:
     call = span._source
     position = span.position
     if isinstance(call, ToolCall) and position == span.end_position:
-        key = source_key(None)
+        key = source_key(span.source)
+        if span.source is not None:
+            key += f"\x00owner:{id(span._source)}"
         if span._whole_call:
             return (key, position, (-1, 0, ""), 0, 0), (key, position, (1, 0, ""), 0, math.inf)
         if span.field.startswith("arguments.") and span.end_field.startswith("arguments."):
@@ -1078,7 +1252,7 @@ def _union_spans(lists: list[CollectionResult[Span]]) -> CollectionResult[Span]:
         if earlier is None or _score(item.value) > _score(earlier[1].value):
             kept[unscored] = (order if earlier is None else earlier[0], item)
     items = [item for _, item in sorted(kept.values(), key=lambda pair: pair[0])]
-    items.sort(key=lambda item: _span_ends(item.value))
+    items.sort(key=lambda item: _containment_ends(item.value))
     categories = {spans.category for spans in lists}
     return CollectionResult(
         output_type="span_collection",
@@ -1091,7 +1265,7 @@ def _union_spans(lists: list[CollectionResult[Span]]) -> CollectionResult[Span]:
 def _outermost_spans(items: tuple[ResultItem[Span], ...]) -> list[ResultItem[Span]]:
     longest: dict[_SpanPoint, tuple[_SpanPoint, int]] = {}
     for index, item in enumerate(items):
-        start, end = _span_ends(item.value)
+        start, end = _containment_ends(item.value)
         best = longest.get(start)
         if (
             best is None
@@ -1443,6 +1617,7 @@ def build_model_result_evidence(
         refusals=trace.refusals,
         judge_reasons=trace.judge_reasons,
         omitted_judge_reasons=trace.omitted_judge_reasons,
+        call_count=len(trace.calls),
     )
 
 

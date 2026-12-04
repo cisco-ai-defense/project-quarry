@@ -40,6 +40,8 @@ condition:
 
 `memory.writes` can be ranged over or sliced; `w.id` and declared fields are available. A misspelled section or field fails when the rule loads. A namespace with no section value leaves that section unobserved, so a rule that needs it is skipped and the scan is incomplete. An explicit `[]` means an observed empty list. An absent `messages` section similarly leaves chat rules unobserved; absent `tools` means no tools.
 
+A public-rule import checks its argument as that rule's messages. Local `as` aliases in a called rule belong to that check and may reuse a caller's alias name. Defining the same alias twice in one `and` chain is rejected.
+
 Only sections read by selected rules are validated. A bad section fails rules that read it while other rules retain their verdicts. An unknown top-level key makes the scan invalid. Each read section and the chat have their own size and nesting limits.
 
 For declared-input scans, plugin decision paths hash only the rule's selected, validated data. Unread sections do not change `conversation_sha256`; it is null when the selected data cannot be safely hashed.
@@ -48,7 +50,8 @@ For declared-input scans, plugin decision paths hash only the rule's selected, v
 
 For pattern spans passed to `text.extract()`, Quarry cuts around up to 256 matches
 per pattern in each source text. If a pattern has a 257th match, extraction keeps
-the suffix starting at that match, including when the span list is filtered.
+the suffix starting at that match, including when the span list is filtered or
+passed through `outermost()`.
 
 A message used on the right of `inside` covers its content. To test tool-argument
 containment, use the tool call itself. Tool calls without text-valued arguments may
