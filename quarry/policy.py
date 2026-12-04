@@ -650,6 +650,8 @@ class CompiledPolicy:
             file_path=current.file_path,
             rule_matches=[],
             scan_time=add_durations(*(result.scan_time for result in observed)),
+            error=current.error,
+            error_category=current.error_category,
             timed_out_rules=[self._rule_name],
             rule_timings=averaged_timings or None,
             model_usage=merge_model_usage([result.model_usage for result in observed]),

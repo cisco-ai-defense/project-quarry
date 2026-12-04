@@ -45,8 +45,11 @@ def test_context_preparation_preserves_timeout_policy(
     monkeypatch.setattr(scanner_module, "ScanContext", expired_context)
     data = {"messages": [{"role": "user", "content": "synthetic"}]}
     if timed_out and fail_on_timeout:
-        with pytest.raises(QuarryTimeoutError, match="Scan deadline exceeded"):
+        with pytest.raises(QuarryTimeoutError, match="Scan deadline exceeded") as caught:
             scan(data)
+        assert caught.value.scan_result is not None
+        assert caught.value.scan_result.completion_state == "incomplete"
+        assert caught.value.scan_result.error_category is ScanFailureCategory.TIMEOUT
     else:
         result = scan(data)
         assert not result.is_complete and result.rule_matches == []

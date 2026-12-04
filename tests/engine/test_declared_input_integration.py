@@ -272,8 +272,11 @@ def test_declared_input_preparation_honors_timeout_policy(monkeypatch, fail_on_t
 
     monkeypatch.setattr(InputRegistry, "prepare", expired)
     if fail_on_timeout:
-        with pytest.raises(QuarryTimeoutError):
+        with pytest.raises(QuarryTimeoutError) as caught:
             scanner.scan_data(DATA)
+        assert caught.value.scan_result is not None
+        assert caught.value.scan_result.completion_state == "incomplete"
+        assert caught.value.scan_result.error_category is ScanFailureCategory.TIMEOUT
     else:
         result = scanner.scan_data(DATA)
         assert result.completion_state == "incomplete"
@@ -316,8 +319,11 @@ def test_native_adapter_preparation_honors_timeout_policy(fail_on_timeout):
         limits=SafetyLimits(fail_on_timeout=fail_on_timeout),
     )
     if fail_on_timeout:
-        with pytest.raises(QuarryTimeoutError):
+        with pytest.raises(QuarryTimeoutError) as caught:
             scanner.scan_data({"raw": {"items": []}})
+        assert caught.value.scan_result is not None
+        assert caught.value.scan_result.completion_state == "incomplete"
+        assert caught.value.scan_result.error_category is ScanFailureCategory.TIMEOUT
     else:
         result = scanner.scan_data({"raw": {"items": []}})
         assert result.completion_state == "incomplete"
