@@ -184,9 +184,9 @@ def json_size(value: Any, limit: int) -> int:
             return limit + 1
         if type(current) is str:
             # A string's UTF-8 bytes are at least its length; skip encoding one that is over.
-            if len(current) > limit - total:
+            if str.__len__(current) > limit - total:
                 return limit + 1
-            total += json_string_size(current)
+            total += json_string_size(str.__str__(current))
         elif current is True or current is None:
             total += 4
         elif current is False:
@@ -208,9 +208,9 @@ def json_size(value: Any, limit: int) -> int:
         elif type(current) is dict:
             total += 2
             stack.append([(item for pair in current.items() for item in pair), True, 0])
-        elif type(current) in (list, tuple):
+        elif type(current) in {list, tuple}:
             total += 2
-            stack.append([iter(cast(list | tuple, current)), False, 0])
+            stack.append([iter(cast(list[Any] | tuple[Any, ...], current)), False, 0])
         if total > limit or len(stack) > _MAX_JSON_DEPTH:
             return limit + 1
     return total
