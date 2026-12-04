@@ -1364,6 +1364,14 @@ class DSLScanner:
                 model_usage=model_usage.snapshot(),
             )
 
+        def preparation_timeout_result(error: QuarryTimeoutError) -> ScanResult:
+            partial = timeout_result()
+            partial.error = f"Input preparation timed out: {error}"
+            partial.error_category = ScanFailureCategory.TIMEOUT
+            if self.limits.fail_on_timeout:
+                raise error.with_scan_result(partial)
+            return partial
+
         selected_names = rules_subset if rules_subset is not None else set(self.compiled_rules)
         parameter_schema = tuple(
             spec
@@ -1395,6 +1403,8 @@ class DSLScanner:
                     parse_arguments=False,
                     max_nesting_depth=self.limits.max_nesting_depth,
                 )
+            except QuarryTimeoutError as exc:
+                return preparation_timeout_result(exc)
             except ConversationValidationError as exc:
                 message = str(exc)
                 return ScanResult(
@@ -1552,19 +1562,7 @@ class DSLScanner:
                 chat = {"messages": []}
                 total_size_preflight = None
         except QuarryTimeoutError as exc:
-            if self.limits.fail_on_timeout:
-                partial = timeout_result()
-                partial.error = f"Input preparation timed out: {exc}"
-                partial.error_category = ScanFailureCategory.TIMEOUT
-                exc.with_scan_result(partial)
-                raise
-            return ScanResult(
-                file_path=file_path,
-                rule_matches=[],
-                scan_time=elapsed_seconds(start_time),
-                error=f"Input preparation timed out: {exc}",
-                error_category=ScanFailureCategory.TIMEOUT,
-            )
+            return preparation_timeout_result(exc)
         except ConversationValidationError as exc:
             message = str(exc)
             return ScanResult(
@@ -1586,6 +1584,8 @@ class DSLScanner:
                 parameter_specs={spec.name: spec for spec in parameter_schema},
                 _total_size_preflight=total_size_preflight,
             )
+        except QuarryTimeoutError as exc:
+            return preparation_timeout_result(exc)
         except ConversationValidationError as exc:
             message = str(exc)
             return ScanResult(
@@ -1660,19 +1660,7 @@ class DSLScanner:
                 validation_error=message,
             )
         except QuarryTimeoutError as exc:
-            if self.limits.fail_on_timeout:
-                partial = timeout_result()
-                partial.error = f"Input preparation timed out: {exc}"
-                partial.error_category = ScanFailureCategory.TIMEOUT
-                exc.with_scan_result(partial)
-                raise
-            return ScanResult(
-                file_path=file_path,
-                rule_matches=[],
-                scan_time=elapsed_seconds(start_time),
-                error=f"Input preparation timed out: {exc}",
-                error_category=ScanFailureCategory.TIMEOUT,
-            )
+            return preparation_timeout_result(exc)
         except Exception as exc:
             diagnostic = type(exc).__name__
             return ScanResult(

@@ -2513,14 +2513,14 @@ class ModelInferenceBackend:
         retry_history = ModelRetryHistory()
 
         async def request(*, timeout: float | None) -> Any:
+            try:
+                arguments = payload()
+            except LLMError as exc:
+                raise _attributed_failure(
+                    exc.message, exc, model_id, private_model=rate_limit_model
+                ) from exc
+
             async def invoke(attempt_timeout):
-                # Construct a fresh payload for each retry. A host adapter may mutate it.
-                try:
-                    arguments = payload()
-                except LLMError as exc:
-                    raise _attributed_failure(
-                        exc.message, exc, model_id, private_model=rate_limit_model
-                    ) from exc
                 response = send(model, *arguments, timeout=attempt_timeout)
                 return await response if inspect.isawaitable(response) else response
 

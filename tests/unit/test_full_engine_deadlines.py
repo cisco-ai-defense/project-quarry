@@ -32,7 +32,7 @@ _FAST_RULE = 'rule "fast" condition: len(user_messages) > 0'
 _ATTACK = {"messages": [{"role": "user", "content": "attack"}]}
 
 
-@pytest.mark.parametrize("stage", ["arguments", "inputs"])
+@pytest.mark.parametrize("stage", ["chat", "inputs"])
 @pytest.mark.parametrize("api", ["sync", "async"])
 @pytest.mark.parametrize("fail_on_timeout", [False, True])
 def test_preflight_timeouts_preserve_zero_call_telemetry(monkeypatch, stage, api, fail_on_timeout):
@@ -50,8 +50,8 @@ def test_preflight_timeouts_preserve_zero_call_telemetry(monkeypatch, stage, api
     def expire(*_args, **_kwargs):
         raise failure
 
-    if stage == "arguments":
-        monkeypatch.setattr(scanner_module, "validate_conversation_arguments", expire)
+    if stage == "chat":
+        monkeypatch.setattr(scanner_module, "validate_conversation", expire)
     else:
         monkeypatch.setattr(type(scanner.input_registry), "prepare", expire)
 

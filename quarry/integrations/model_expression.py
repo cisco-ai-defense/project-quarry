@@ -606,7 +606,7 @@ async def evaluate_model_expression(
         if message is MISSING:
             return context.conversation.messages[0:0]
         if not isinstance(message, Message) or owner is None:
-            raise ValueError("a promoted message must retain its owning selection")
+            raise ValueError("a promoted message is not present in its owning selection")
         return owner
     if kind == "slice":
         base = await evaluate_model_expression(
