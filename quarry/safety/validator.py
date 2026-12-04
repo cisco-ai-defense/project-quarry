@@ -728,8 +728,8 @@ def validate_conversation(
     """
 
     if (
-        isinstance(max_nesting_depth, bool)
-        or not isinstance(max_nesting_depth, int)
+        type(max_nesting_depth) is bool
+        or type(max_nesting_depth) is not int
         or not 1 <= max_nesting_depth <= 100
     ):
         raise ConversationValidationError("max_nesting_depth must be an integer from 1 to 100")
@@ -780,23 +780,23 @@ def validate_conversation(
             _validate_message_content(
                 msg["content"], i, max_nesting_depth, allow_null=role not in content_roles
             )
-        if "refusal" in msg and msg["refusal"] is not None and not isinstance(msg["refusal"], str):
+        if "refusal" in msg and msg["refusal"] is not None and type(msg["refusal"]) is not str:
             raise ConversationValidationError(
                 f"Message at index {i} 'refusal' must be a string or null"
             )
         if "tool_call_id" in msg:
             identifier = msg["tool_call_id"]
             if role in {"system", "developer", "user"}:
-                valid_id = isinstance(identifier, str) and bool(identifier)
+                valid_id = type(identifier) is str and bool(identifier)
             else:
-                valid_id = identifier is None or isinstance(identifier, str)
+                valid_id = identifier is None or type(identifier) is str
             if not valid_id:
                 raise ConversationValidationError(
                     f"Message at index {i} has an invalid 'tool_call_id' type"
                 )
         if "tool_calls" in msg:
             tool_calls = msg["tool_calls"]
-            if not isinstance(tool_calls, list) or not tool_calls:
+            if type(tool_calls) is not list or not tool_calls:
                 raise ConversationValidationError(
                     f"Message at index {i} 'tool_calls' must be a non-empty list"
                 )
@@ -882,7 +882,7 @@ def _validate_tool_call(
         raise ConversationValidationError(
             f"Assistant message at index {message_index} tool_calls[{call_index}] 'id' must be a string or null"
         )
-    if type(tool_call.get("type")) is not str or (type(tool_call.get("function")) is not dict):
+    if type(tool_call.get("type")) is not str or type(tool_call.get("function")) is not dict:
         raise ConversationValidationError(
             f"Assistant message at index {message_index} tool_calls[{call_index}] "
             "must have a string type and a function object"
