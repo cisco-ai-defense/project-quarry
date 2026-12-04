@@ -52,7 +52,9 @@ if TYPE_CHECKING:
 # Compiler-13 binds tool argument decoding to the rule that reads it.
 # Compiler-17 preserves unreadable senders and
 # attributes uncertain causal tool links to the rules that read them.
-COMPILER_VERSION = "compiler-17"
+# Compiler-18 preserves opaque message holders through
+# part/content transforms and attributes guarded field faults only to actual readers.
+COMPILER_VERSION = "compiler-18"
 
 
 @dataclass(frozen=True, slots=True)
