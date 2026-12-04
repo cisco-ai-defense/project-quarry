@@ -317,7 +317,7 @@ def test_mutating_the_input_after_a_scan_cannot_change_what_was_scored(v1_config
 
 # A version 1 function cannot read content that join() computes.
 _VERSION_2_ONLY = "content computed with join() is supported only in a version 2 model expression"
-_MAP_FORM = "a map comprehension is supported only as the first argument of join()"
+_MAP_FORM = "a map comprehension outside join() must produce message values"
 
 
 @pytest.mark.parametrize(
@@ -621,11 +621,11 @@ def _joined_cases(judge: str):
     )
     for case, arguments in _NOT_AN_OBJECT.items():
         yield (
-            f"a-sibling-call-whose-arguments-are-{case}-fails-the-rule",
+            f"a-sibling-call-whose-arguments-are-{case}-has-no-named-arguments",
             newest,
             _after_go(_exec_turn(arguments, _RM)),
-            ([], False),
-            [],
+            (["R"], True),
+            _COMMAND_TEXT,
         )
     for case, arguments in _NOT_ACCEPTED.items():
         yield (
@@ -688,13 +688,13 @@ def _joined_cases(judge: str):
         *nothing,
     )
     yield (
-        "a-filter-that-reads-another-malformed-call-fails-the-rule",
+        "a-filter-with-no-named-arguments-is-false",
         judge.format(
             input='message("user", join([c.name for c in messages[-1].tool_calls '
             'if $risky in messages[-1].tool_calls[0].arguments.*], ","))'
         ),
         _after_go(_exec_turn('{"command": "rm', _RM)),
-        ([], False),
+        ([], True),
         [],
     )
 
@@ -1593,7 +1593,7 @@ _SPAN_FILTER = (
         ),
         pytest.param(
             _SCORED.format(_NAMES),
-            "a map comprehension is supported only as the first argument of join()",
+            "a map comprehension outside join() must produce message values",
             id="map-comprehension-outside-join",
         ),
         pytest.param(
@@ -1777,19 +1777,18 @@ async def test_a_judge_of_fixed_messages_is_scored_once_and_reported(tmp_path) -
             ), condition
 
     # A null content or a missing field is no content: that turn or that call is left out, and
-    # an input left with no content makes no call. Arguments that are not a JSON object cannot
-    # be decoded, so the rule fails.
+    # an input left with no content makes no call. Non-object JSON has no named arguments.
     no_command = _after_go(_exec_turn('{"path": "/tmp"}'))
     for judge_input, conversation, outcome, scored in (
         (
             'message("user", assistant_messages[-1].content)',
             _after_go({**_exec_turn(_RM), "content": None}),
-            ([], True),
-            [],
+            (["R"], True),
+            [_user("")],
         ),
         (_FIXED_INPUTS["join"][0], no_command, ([], True), []),
         (_FIXED_INPUTS["two-indexes"][0], no_command, (["R"], True), [_user("go")]),
-        (_FIXED_INPUTS["join"][0], _after_go(_exec_turn('"rm -rf /"')), ([], False), []),
+        (_FIXED_INPUTS["join"][0], _after_go(_exec_turn('"rm -rf /"')), ([], True), []),
     ):
         condition = judge.format(input=judge_input)
         result, adapter, *_ = await _scan_with_path(tmp_path, condition, conversation)
@@ -1912,3 +1911,47 @@ def test_a_message_is_accepted_where_a_model_input_is_expected(
 def test_a_model_reply_is_not_a_model_input(tmp_path) -> None:
     with pytest.raises(RuleValidationError, match="must be model_input or a message of the"):
         _judge_policy(tmp_path, _V2_SCORE.format('model("judge").complete(messages)'))
+
+
+@pytest.mark.parametrize(
+    "model_input",
+    [
+        "messages",
+        "messages[-1:]",
+        "user_messages",
+        "messages.user_messages",
+        "messages.user_messages[-1:]",
+        "messages[:3].user_messages",
+        "messages.user_messages[:3]",
+        'message("system", "policy text").add_message("user", "hello")',
+        'message("user", messages[0].content)',
+    ],
+)
+def test_legacy_and_typed_model_input_selectors_have_the_same_provider_input(
+    tmp_path, v1_config, model_input
+) -> None:
+    conversation = _FIVE
+    legacy_adapter = FakeAdapter()
+    legacy_input = []
+    legacy_policy = compile_policy(
+        f'rule "R"\ncondition: llm_score("gemma4", "policy", {model_input}) > 0.5\n',
+        runtime_config=v1_config,
+        model_inference_backend=v1_backend(v1_config, legacy_adapter, legacy_input),
+    )
+    legacy_result = legacy_policy.scan(conversation)
+
+    v2_root = tmp_path / "v2"
+    v2_root.mkdir()
+    typed_adapter = ModelAdapter()
+    typed_scanner = v2_scanner(
+        v2_root,
+        {"R": f'model("judge").score({model_input}, "policy") > 0.5'},
+        {"judge": model_entry(score=True)},
+        typed_adapter,
+    )
+    typed_result = typed_scanner.scan_data(conversation)
+
+    assert (legacy_result.rule_matches, legacy_result.is_complete) == (["R"], True)
+    assert (typed_result.rule_matches, typed_result.is_complete) == (["R"], True)
+    assert len(legacy_input) == len(typed_adapter.score_messages) == 1
+    assert legacy_input[0] == typed_adapter.score_messages[0]

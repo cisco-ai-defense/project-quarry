@@ -69,6 +69,7 @@ from quarry.engine.desugar import (
 from quarry.engine.diagnostics import Diagnostics, ErrorCategory, SourceRef, UnsupportedConstruct
 from quarry.engine.extension_surfaces import EVENT_SURFACES
 from quarry.engine.symbolic_dfa import DFA, PAST_PREFIX, PastDef, compile_dfa
+from quarry.types.adapter_transforms import TransformConfig
 from quarry.types.dsl import (
     AllComprehension,
     AnyComprehension,
@@ -107,7 +108,7 @@ class _Tables:
 
     def contains_model_call(self, node) -> bool:
         """Return whether the node contains a model call."""
-        return self._k._Compiler._contains_model_call(node)
+        return self._f._contains_model_call(node)
 
     def reads_spans(self, node) -> bool:
         return self._k._Compiler._reads_spans(node)
@@ -1342,6 +1343,7 @@ def compile_core(
     max_work: int | None = DEFAULT_MAX_WORK,
     decompose: bool = True,
     response_schemas: Mapping[str, str] | None = None,
+    transforms: Mapping[str, TransformConfig] | None = None,
 ):
     """Compile a parsed rule through the core calculus into a :class:`CompileResult`.
 
@@ -1357,17 +1359,17 @@ def compile_core(
     A rule that fails that way at a construction limit is compiled whole, with a fresh
     budget, before any candidate retry, so a compile does at most three times ``max_work``."""
     result, limited, candidates = _compile(
-        rule, WorkBudget(max_work), None, decompose, response_schemas
+        rule, WorkBudget(max_work), None, decompose, response_schemas, transforms
     )
     if limited and decompose:
         result, limited, candidates = _compile(
-            rule, WorkBudget(max_work), None, False, response_schemas
+            rule, WorkBudget(max_work), None, False, response_schemas, transforms
         )
     if not limited:
         return result
     retries = WorkBudget(max_work)
     for var in candidates:
-        retry, _, _ = _compile(rule, retries, var, False, response_schemas)
+        retry, _, _ = _compile(rule, retries, var, False, response_schemas, transforms)
         if retry.ok:
             return retry
     return result
@@ -1379,6 +1381,7 @@ def _compile(
     bind: str | None,
     decompose: bool,
     response_schemas: Mapping[str, str] | None,
+    transforms: Mapping[str, TransformConfig] | None,
 ):
     """:func:`_attempt` spending ``budget``, with a rule nested deeper than the recursive
     walkers allow failing to load with a named reason. It is not a construction limit: a retry
@@ -1387,7 +1390,7 @@ def _compile(
 
     try:
         with spending(budget):
-            return _attempt(rule, bind, decompose, response_schemas)
+            return _attempt(rule, bind, decompose, response_schemas, transforms)
     except RecursionError:
         name = str(getattr(rule, "name", "") or "")
         diagnostics = Diagnostics()
@@ -1476,7 +1479,13 @@ def _flow_requirements(
     return tuple(requirements)
 
 
-def _attempt(rule, bind: str | None, decompose: bool, response_schemas: Mapping[str, str] | None):
+def _attempt(
+    rule,
+    bind: str | None,
+    decompose: bool,
+    response_schemas: Mapping[str, str] | None,
+    transforms: Mapping[str, TransformConfig] | None,
+):
     """One compilation, with ``bind`` decided per candidate when given. Returns the result,
     whether it failed at a construction limit, and the elements a retry may decide per
     candidate (none once an element or a value is bound).
@@ -1485,7 +1494,7 @@ def _attempt(rule, bind: str | None, decompose: bool, response_schemas: Mapping[
     decided per run, which binds across the whole root."""
     from quarry.engine.compiler import CompileResult, _Compiler, reject_unguarded_refusal_reads
 
-    c = _Compiler(rule, response_schemas)
+    c = _Compiler(rule, response_schemas, transforms)
     source = SourceRef(rule_name=c.rule_name)
     condition = getattr(rule, "condition", None)
     if condition is None:
@@ -1548,7 +1557,7 @@ def _attempt(rule, bind: str | None, decompose: bool, response_schemas: Mapping[
                     "cannot be combined with a value capture or a join"
                 ) from None
             split_root = False
-            c = _Compiler(rule, response_schemas)
+            c = _Compiler(rule, response_schemas, transforms)
             if collect_plan is not None:
                 collect_plan = c.compile_collect(rule.collect)
             lowerer = _Lowerer(c, mixed_clock_possible=mixed_clock_possible)

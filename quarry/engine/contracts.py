@@ -49,7 +49,8 @@ if TYPE_CHECKING:
 # from rule source; the loader cannot migrate their serialized automata.
 # Compiler-9 adds located-input span counts. Compiler-10 permits new-name
 # forward aliases while preserving existing bindings.
-COMPILER_VERSION = "compiler-10-tool-readability"
+# Compiler-13 binds tool argument decoding to the rule that reads it.
+COMPILER_VERSION = "compiler-13-rule-local-call-arguments"
 
 
 @dataclass(frozen=True, slots=True)

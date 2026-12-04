@@ -59,7 +59,7 @@ from quarry.types.dsl import (
 )
 from quarry.types.dsl.string_ops import StringModifiers
 from quarry.types.exceptions import ConversationValidationError, EvaluationError
-from quarry.types.messages import Messages
+from quarry.types.messages import Messages, load_tool_arguments
 from quarry.types.rules import DSLRule
 from quarry.types.text_resources import TEXT_REF_FUNCTION
 
@@ -606,11 +606,10 @@ def _validate_message_content(
 
 
 def validate_conversation_arguments(messages: Messages) -> None:
-    """Validate every canonical tool call after the scanner's raw-size preflight.
+    """Explicitly validate every canonical call using the strict object contract.
 
-    Touching ``ToolCall.arguments`` uses the same decoder as rule evaluation.
-    Remember raw strings to skip repeated validation, then discard decoded
-    trees so a large name-only scan does not retain them until rule evaluation.
+    The scanner leaves named arguments lazy. Direct callers can opt into this eager
+    check, which shares the numeric/depth decoder and drops temporary decoded values.
     """
 
     validated: set[str] = set()
@@ -620,7 +619,7 @@ def validate_conversation_arguments(messages: Messages) -> None:
             # limits enabled, max_tool_argument_size bounds one decode; check
             # between calls so a collection cannot outlive the request budget.
             raise_if_evaluation_expired()
-            arguments = call.raw_arguments
+            arguments = call.function.arguments
             # The wire contract accepts str subclasses. Avoid their custom
             # hash/equality methods when looking up repeated arguments.
             cacheable = type(arguments) is str
@@ -629,8 +628,22 @@ def validate_conversation_arguments(messages: Messages) -> None:
                 raise_if_evaluation_expired()
                 continue
             try:
-                decoded = call.arguments
+                decoded = load_tool_arguments(
+                    arguments,
+                    messages.max_nesting_depth,
+                    f"messages[{call.message_index}].tool_calls[{call_index}].function.arguments",
+                )
+                if not isinstance(decoded, dict):
+                    raise ConversationValidationError(
+                        f"Assistant message at index {call.message_index} has non-object JSON in "
+                        f"tool_calls[{call_index}].function.arguments; expected a JSON object"
+                    )
                 del decoded
+            except ValueError as exc:
+                raise ConversationValidationError(
+                    f"Assistant message at index {call.message_index} has malformed JSON in "
+                    f"tool_calls[{call_index}].function.arguments"
+                ) from exc
             except EvaluationError as exc:
                 raise_if_evaluation_expired()
                 raise ConversationValidationError(
@@ -704,9 +717,9 @@ def validate_conversation(
 
     ``parse_arguments=False`` is used by the scanner before safety-limit
     preflight. It validates the argument field's wire type without parsing a
-    potentially oversized blob; the scanner validates every argument object
-    after limits have been applied. ``max_nesting_depth`` bounds the JSON
-    nesting of message content, tool definitions, and (when ``parse_arguments``
+    potentially oversized blob. Named arguments are decoded by their readers.
+    The explicit ``parse_arguments=True`` validator remains strict.
+    ``max_nesting_depth`` bounds the nesting of message content, tool definitions, and (when ``parse_arguments``
     is set) tool-call arguments — the same limit the lazy ``ToolCall.arguments``
     decoder enforces. Raw JSON containers and object keys must use exact built-in
     types so validation cannot execute overridable accessors between total-size
@@ -771,10 +784,9 @@ def validate_conversation(
             )
 
         if role == "tool":
-            if "content" not in msg or type(msg["content"]) is not str:
-                raise ConversationValidationError(
-                    f"Tool message at index {i} must have string 'content'"
-                )
+            if "content" not in msg:
+                raise ConversationValidationError(f"Tool message at index {i} must have 'content'")
+            _validate_message_content(msg["content"], i, max_nesting_depth)
             if type(msg.get("tool_call_id")) is not str or not msg["tool_call_id"]:
                 raise ConversationValidationError(
                     f"Tool message at index {i} must have a non-empty string 'tool_call_id'"
@@ -926,15 +938,10 @@ def _validate_tool_call(
         raise ConversationValidationError(
             f"Duplicate tool-call id '{call_id}' at assistant message index {message_index}"
         )
-    tool_type = tool_call.get("type")
-    if (
-        type(tool_type) is not str
-        or tool_type != "function"
-        or type(tool_call.get("function")) is not dict
-    ):
+    if type(tool_call.get("type")) is not str or (type(tool_call.get("function")) is not dict):
         raise ConversationValidationError(
             f"Assistant message at index {message_index} tool_calls[{call_index}] "
-            "must use type='function' with a function object"
+            "must have a string type and a function object"
         )
     function = tool_call["function"]
     unexpected_function_keys = _unexpected_keys(function, frozenset({"name", "arguments"}))
@@ -943,10 +950,10 @@ def _validate_tool_call(
             f"Assistant message at index {message_index} tool_calls[{call_index}].function "
             f"has unsupported keys: {unexpected_function_keys}"
         )
-    if type(function.get("name")) is not str or not function["name"]:
+    if type(function.get("name")) is not str:
         raise ConversationValidationError(
             f"Assistant message at index {message_index} tool_calls[{call_index}] "
-            "function must have a non-empty string 'name'"
+            "function must have a string 'name'"
         )
     if not issubclass(type(function.get("arguments")), str):
         raise ConversationValidationError(

@@ -264,11 +264,6 @@ _REJECTED = [
         id="split-in-the-collect-filter",
     ),
     pytest.param(
-        _collect("true", 'model("privacy").spans(message("user", "synthetic"), 0.70)'),
-        "must be a view of the original conversation",
-        id="spans-over-a-synthetic-message",
-    ),
-    pytest.param(
         _collect("true", 'model("privacy").spans(messages, 1.1)'),
         "threshold must be at most 1.0",
         id="spans-threshold-above-one",
@@ -295,22 +290,22 @@ _REJECTED = [
     ),
     pytest.param(
         _rule("[c.name for c in tool_calls]"),
-        "a map comprehension is supported only as the first argument of join()",
+        "a map comprehension outside join() must produce message values",
         id="map-comprehension-as-a-condition",
     ),
     pytest.param(
         _rule("len([c.name for c in tool_calls]) > 1"),
-        "a map comprehension is supported only as the first argument of join()",
+        "a map comprehension outside join() must produce message values",
         id="length-of-a-map-comprehension",
     ),
     pytest.param(
         _rule("[c.name for c in messages[-1].tool_calls]"),
-        "a map comprehension is supported only as the first argument of join()",
+        "a map comprehension outside join() must produce message values",
         id="map-comprehension-over-the-newest-message-as-a-condition",
     ),
     pytest.param(
         _rule("len([c.name for c in messages[-1].tool_calls]) > 1"),
-        "a map comprehension is supported only as the first argument of join()",
+        "a map comprehension outside join() must produce message values",
         id="length-of-a-map-comprehension-over-the-newest-message",
     ),
     pytest.param(
@@ -318,7 +313,7 @@ _REJECTED = [
             'model("judge").score(message("user", [c.name for c in messages[-1].tool_calls]), '
             '"policy") > 0.9'
         ),
-        "a map comprehension is supported only as the first argument of join()",
+        "a map comprehension outside join() must produce message values",
         id="map-comprehension-as-message-content",
     ),
     pytest.param(
@@ -331,19 +326,19 @@ _REJECTED = [
     ),
     pytest.param(
         _rule('any m in [c.name for c in messages[-1].tool_calls] where m contains "a"'),
-        "a map comprehension is supported only as the first argument of join()",
+        "a map comprehension outside join() must produce message values",
         id="map-comprehension-as-the-collection-of-any",
     ),
     pytest.param(
         _rule('all m in [c.name for c in messages[-1].tool_calls] where m contains "a"'),
-        "a map comprehension is supported only as the first argument of join()",
+        "a map comprehension outside join() must produce message values",
         id="map-comprehension-as-the-collection-of-all",
     ),
     pytest.param(
         _rule(
             'count([m for m in [c.name for c in messages[-1].tool_calls] if m contains "a"]) > 0'
         ),
-        "a map comprehension is supported only as the first argument of join()",
+        "a map comprehension outside join() must produce message values",
         id="map-comprehension-as-the-collection-of-a-filter",
     ),
     pytest.param(
@@ -351,7 +346,7 @@ _REJECTED = [
             "any m in [c.arguments.command for c in messages[-1].tool_calls] where "
             'model("judge").score(message("user", m), "policy") > 0.9'
         ),
-        "a map comprehension is supported only as the first argument of join()",
+        "a map comprehension outside join() must produce message values",
         id="a-judge-of-each-value-of-a-map-comprehension",
     ),
     pytest.param(
@@ -455,3 +450,10 @@ _LOADED_V1 = [
 @pytest.mark.parametrize("condition", _LOADED_V1)
 def test_version_1_model_rule_loads(compile_v1_policy, condition):
     compile_v1_policy(_rule(condition))  # raises RuleValidationError if the rule does not load
+
+
+def test_synthetic_span_inputs_compile_without_running_a_model(compile_rule_policy):
+    policy = compile_rule_policy(
+        _collect("true", 'model("privacy").spans(message("user", "synthetic"), 0.70)')
+    )
+    assert policy.to_bytes()
