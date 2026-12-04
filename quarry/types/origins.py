@@ -174,6 +174,32 @@ _Piece = tuple[Place, int, int, int, int]
 Point = tuple[str, int, tuple[int, int, str], int]
 
 
+def message_origin(message: Any, origin: Origin) -> Origin:
+    """Map a selected message variant through its existing character provenance."""
+
+    from quarry.safety.timer import raise_if_evaluation_expired
+
+    if message._rewrite_content_changed:
+        raise ValueError("rewritten text has no mapped input character positions")
+    if message._provenance is None and message._segment is None:
+        return origin
+    runs = array("q")
+    for index, segment in enumerate(message._content_provenance()):
+        if index % 256 == 0:
+            raise_if_evaluation_expired()
+        if index >= 100_000:
+            raise ValueError("located message exceeds its provenance limit")
+        if not segment.sources:
+            continue
+        if any(source.message_index != message.message_index for source in segment.sources):
+            raise ValueError("located message provenance belongs to another input projection")
+        low = min(source.message_start for source in segment.sources)
+        high = max(source.message_end for source in segment.sources)
+        kind = LINEAR if segment.kind == "linear" and len(segment.sources) == 1 else WHOLE
+        runs.extend((segment.start, segment.end, 0, low, high, kind))
+    return Derived(message.content, (origin,), runs)
+
+
 def source_key(source: InputText | None) -> str:
     """The order of the texts of ``source``, an input item, among the scan's texts: the
     chat's first, then each input item's apart."""

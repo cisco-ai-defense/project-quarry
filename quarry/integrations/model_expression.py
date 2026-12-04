@@ -69,7 +69,14 @@ from quarry.types.adapter_transforms import (
 )
 from quarry.types.exceptions import MODEL_REFUSED, LLMError
 from quarry.types.messages import Message, Messages, ToolCall, _synthetic_key
-from quarry.types.origins import Place, SourceText, excerpt, field_part, joined, source_key
+from quarry.types.origins import (
+    Place,
+    SourceText,
+    field_part,
+    joined,
+    message_origin,
+    source_key,
+)
 from quarry.types.results import CollectionResult, InputText, ProducerRef, ResultItem, Span
 from quarry.types.text_resources import TextRef
 
@@ -1150,20 +1157,19 @@ def _view_source_texts(transcript: Messages, view: Messages) -> list[SourceText]
 
     located = []
     positions = _conversation_positions(transcript)
-    for ordinal in view._ordinals:
-        message = view._message_at(ordinal)
+    for index, message in enumerate(view):
+        ordinal = view._ordinals[index]
         origin = view._root._origins[ordinal]
         if origin is None:
-            if not view.shares_root_with(transcript):
+            if not view.shares_source_with(transcript):
                 raise ValueError("a string's spans read only text of the scanned input")
-            segment = view._segments.get(ordinal)
-            start = 0 if segment is None else segment._range[0]
+            if ordinal >= len(transcript._root._items):
+                raise ValueError("a string's spans need a canonical source message")
             original = transcript._root._items[ordinal]
-            origin = Place(positions[id(original)], "", start, original)
-        elif ordinal in view._segments:
-            start, end = view._segments[ordinal]._range
-            origin = excerpt(origin, start, end)
-        located.append(SourceText(message.content, origin, ordinal))
+            if view._root._items[ordinal] is not original:
+                raise ValueError("a string's spans need a canonical source message")
+            origin = Place(positions[id(original)], "", 0, original)
+        located.append(SourceText(message.content, message_origin(message, origin), ordinal))
         if view.shares_root_with(transcript):
             for call in getattr(message, "tool_calls", ()):
                 position = positions[id(call)]

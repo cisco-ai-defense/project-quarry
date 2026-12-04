@@ -132,3 +132,27 @@ def test_materialized_span_union_checks_the_combined_size(enforce):
     else:
         assert result.is_complete
         assert result.rule_matches == ["Read"]
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_pattern_spans_read_transformed_message_provenance(tmp_path, restored):
+    config = QuarryConfig.from_mapping(
+        {
+            "config_version": 2,
+            "transforms": {"clean": {"operations": [{"op": "strip"}]}},
+        },
+        tmp_path,
+        require_rules=False,
+    )
+    rule = """rule "Read"
+strings:
+    $match = "^hello$" regex
+condition:
+    len($match.spans(messages.transform("clean"))) == 1
+"""
+    policy = compile_policy(rule, runtime_config=config)
+    if restored:
+        policy = load_compiled_policy(policy.to_bytes(), runtime_config=config)
+    result = policy.scan({"messages": [{"role": "user", "content": " hello "}]}, explain=True)
+    assert result.is_complete, result.evaluation_errors
+    assert result.rule_matches == ["Read"]
