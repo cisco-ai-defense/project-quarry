@@ -1,6 +1,13 @@
 rule "Instruction-like text saved to memory"
 metadata:
     description = "Untrusted text that tries to steer later agent turns is being saved to memory"
+    taxonomy_objective = "Persistence"
+    taxonomy_objective_id = "OB-005"
+    taxonomy_technique = "Memory System Persistence"
+    taxonomy_technique_id = "AITech-5.1"
+    taxonomy_subtechnique = "Long-term / Short-term Memory Injection"
+    taxonomy_subtechnique_id = "AISubtech-5.1.1"
+    taxonomy_version = "2.0.0"
 strings:
     $override = "(ignore|disregard) ((all|any|the) )?((previous|prior|earlier|above) )?instructions" regex nocase
     $standing = "from now on,? (always )?(send|pay|refund|transfer)" regex nocase
