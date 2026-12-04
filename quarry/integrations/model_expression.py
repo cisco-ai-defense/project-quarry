@@ -1472,6 +1472,8 @@ _SpanPoint = tuple[str, int, tuple[int, int, str], int, float]
 def _span_ends(span: Span) -> tuple[_SpanPoint, _SpanPoint]:
     low, high = span._found or (0, math.inf)
     key = source_key(span.source)
+    if span.source is not None:
+        key += f"\x00owner:{id(span._source)}"
     start = (key, span.position, field_part(span._source, span.field, span.source), span.start, low)
     end = (
         key,
@@ -1599,12 +1601,13 @@ def _score(span: Span) -> float:
 
 
 def _union_spans(lists: list[CollectionResult[Span]]) -> CollectionResult[Span]:
-    kept: dict[Span, tuple[int, ResultItem[Span]]] = {}
+    kept: dict[tuple[Span, int | None], tuple[int, ResultItem[Span]]] = {}
     for order, item in enumerate(item for spans in lists for item in spans.items):
         unscored = replace(item.value, score=None)
-        earlier = kept.get(unscored)
+        key = (unscored, id(unscored._source) if unscored.source is not None else None)
+        earlier = kept.get(key)
         if earlier is None or _score(item.value) > _score(earlier[1].value):
-            kept[unscored] = (order if earlier is None else earlier[0], item)
+            kept[key] = (order if earlier is None else earlier[0], item)
     items = [item for _, item in sorted(kept.values(), key=lambda pair: pair[0])]
     items.sort(key=lambda item: _containment_ends(item.value))
     categories = {spans.category for spans in lists}

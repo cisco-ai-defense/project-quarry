@@ -56,7 +56,9 @@ if TYPE_CHECKING:
 # part/content transforms and attributes guarded field faults only to actual readers.
 # Compiler-20 records cross-section until clock
 # requirements so declaration order cannot substitute for an explicit timeline.
-COMPILER_VERSION = "compiler-20"
+# Compiler-21 integrates located input text and pattern spans with
+# explicit cross-section clocks, lazy guards and bounded model span ownership.
+COMPILER_VERSION = "compiler-21"
 
 
 @dataclass(frozen=True, slots=True)

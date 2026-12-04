@@ -42,7 +42,7 @@ RUN_FIELDS = 6
 EXACT, INTERPOLATED, ENCLOSING = range(len(PRECISIONS))
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class Place:
     """A text of the scanned conversation: ``field`` of the item at ``position`` (empty for a
     message's text, or a tool call's argument path), read from ``start`` of that field's whole
@@ -55,6 +55,17 @@ class Place:
     owner: Any = field(compare=False)
     # The input item the text belongs to, or None for text of the conversation.
     source: InputText | None = None
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, Place)
+            and self.owner is other.owner
+            and (self.position, self.field, self.start, self.source)
+            == (other.position, other.field, other.start, other.source)
+        )
+
+    def __hash__(self) -> int:
+        return hash((id(self.owner), self.position, self.field, self.start, self.source))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -118,6 +129,8 @@ class Derived:
         such as a tool call's argument and a later message, fails."""
 
         pieces = self._pieces(start, end)
+        if not pieces:
+            raise ValueError("span covers no source text")
         if all(
             _start(piece) >= _end(before) for before, piece in zip(pieces, pieces[1:], strict=False)
         ):
@@ -167,11 +180,6 @@ class Derived:
 
 
 Origin = Place | Derived
-# A range of one place, and how closely its start and its end are known.
-_Piece = tuple[Place, int, int, int, int]
-# A point of the conversation in its order: the input item it is in ("" for the chat), a
-# position, the place of a text among the texts of its item, and an offset in that text.
-Point = tuple[str, int, tuple[int, int, str], int]
 
 
 def message_origin(message: Any, origin: Origin) -> Origin:
@@ -198,6 +206,53 @@ def message_origin(message: Any, origin: Origin) -> Origin:
         kind = LINEAR if segment.kind == "linear" and len(segment.sources) == 1 else WHOLE
         runs.extend((segment.start, segment.end, 0, low, high, kind))
     return Derived(message.content, (origin,), runs)
+
+
+def origin_key(origin: Origin) -> bytes:
+    """Name a bounded projection and its canonical owners within one live scan.
+
+    Owners remain held by the origin, so their identities cannot be recycled while
+    this key can participate in composition. Wire-identical input objects stay apart.
+    """
+
+    from quarry.cache.keys import input_key
+
+    pending = [(origin, 0)]
+    fields: list[object] = []
+    while pending:
+        current, depth = pending.pop()
+        if len(fields) > 100_000 or depth > 100:
+            raise ValueError("input origin exceeds its graph limits")
+        if isinstance(current, Place):
+            source = current.source
+            fields.append(
+                (
+                    "place",
+                    id(current.owner),
+                    current.position,
+                    current.field,
+                    current.start,
+                    None if source is None else (source.input, source.item, source.fields),
+                )
+            )
+        elif isinstance(current, Derived):
+            if (
+                len(current.sources) + len(pending) + len(fields) > 100_000
+                or len(current.runs) > 600_000
+            ):
+                raise ValueError("input origin exceeds its graph limits")
+            fields.append(("derived", current.text, tuple(current.runs), len(current.sources)))
+            pending.extend((source, depth + 1) for source in reversed(current.sources))
+        else:
+            raise TypeError("input origin must be a Place or Derived value")
+    return input_key("input-origin", fields)
+
+
+# A range of one place, and how closely its start and its end are known.
+_Piece = tuple[Place, int, int, int, int]
+# A point of the conversation in its order: the input item it is in ("" for the chat), a
+# position, the place of a text among the texts of its item, and an offset in that text.
+Point = tuple[str, int, tuple[int, int, str], int]
 
 
 def source_key(source: InputText | None) -> str:
@@ -271,7 +326,10 @@ def _span(first: _Piece, last: _Piece) -> Span:
     start, low = first[0], first[1]
     finish, high = last[0], last[2]
     # Each text Quarry makes reads one input item's texts, or the chat's, never both.
-    assert start.source == finish.source, "a span cannot join texts of two inputs"
+    if start.source != finish.source or (
+        start.source is not None and start.owner is not finish.owner
+    ):
+        raise ValueError("a span cannot join texts of different input owners")
     return Span(
         getattr(start.owner, "message_index", start.position),
         start.start + low,
@@ -362,6 +420,8 @@ class SourceText:
         if isinstance(origin, Derived):
             found = span._found_in
             return (found[2], found[3]) if found is not None and found[0] == origin else None
+        if span._source is not origin.owner and span._message is not origin.owner:
+            return None
         if (span.position, span.field, span.source) != (
             origin.position,
             origin.field,
