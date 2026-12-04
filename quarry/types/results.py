@@ -154,6 +154,18 @@ class Span:
     _view: object | None = field(default=None, repr=False, compare=False)
     _view_start: int | None = field(default=None, repr=False, compare=False)
     _view_end: int | None = field(default=None, repr=False, compare=False)
+    # Input text has its own place and canonical owner, independent of chat messages.
+    source: InputText | None = None
+    source_field: str | None = None
+    end_source_field: str | None = None
+    precision: str = "exact"
+    label: str | None = None
+    _source: object | None = field(default=None, repr=False, compare=False)
+    _found_in: tuple[object, int, int, int] | None = field(default=None, repr=False, compare=False)
+    _found: tuple[int, int] | None = field(init=False, default=None, repr=False)
+    place_position: int | None = None
+    end_place_position: int | None = None
+    _whole_call: bool = field(default=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         found = self._found_in
@@ -220,6 +232,10 @@ class Span:
             type(part) is not ContentSourcePart for part in self.source_parts
         ):
             raise TypeError("span source_parts must be ContentSourcePart values")
+        if self.precision not in PRECISIONS:
+            raise ValueError("span precision must be exact, interpolated, or enclosing")
+        if self.label is not None and (not isinstance(self.label, str) or not self.label):
+            raise ValueError("span label must be a nonempty string")
 
     @property
     def within_one_message(self) -> bool:
@@ -321,6 +337,14 @@ class Span:
             data["source_unmapped"] = True
         if self.source_parts:
             data["source_parts"] = [part.to_dict() for part in self.source_parts]
+        if self.source_field is not None:
+            data["field"] = self.source_field
+        if self.end_source_field is not None and self.end_source_field != self.source_field:
+            data["end_field"] = self.end_source_field
+        if self.precision != "exact":
+            data["precision"] = self.precision
+        if self.label is not None:
+            data["label"] = self.label
         return data
 
     def _bind_to_message(self, message: object) -> Span:
