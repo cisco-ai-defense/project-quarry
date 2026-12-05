@@ -34,6 +34,7 @@ from quarry.engine.oracle import (
     BloomLookupLimitExceeded,
     Oracle,
 )
+from quarry.policy import compile_policy
 from quarry.safety.limits import SafetyLimits
 from quarry.safety.regex_backend import RE2_REGEX
 from quarry.scanner import DSLScanner
@@ -211,29 +212,6 @@ def test_both_configuration_versions_evaluate_the_rule(version):
     assert DSLScanner(config).scan_data(history(f"{A} {B} {C}")).rule_matches == ["Numbers"]
 
 
-def test_a_called_rule_counts_its_own_selected_messages():
-    rule = (
-        RULE
-        + """rule "Caller"
-imports:
-    counted = "Numbers"
-condition:
-    counted(user_messages)
-"""
-    )
-    conversation = {
-        "messages": [
-            {"role": "user", "content": f"{A} {B}"},
-            {"role": "assistant", "content": C},
-        ]
-    }
-    s = scanner(rule)
-    result = s.scan_data(conversation)
-    assert result.is_complete and result.rule_matches == ["Numbers"]
-    conversation["messages"].append({"role": "user", "content": D})
-    assert sorted(s.scan_data(conversation).rule_matches) == ["Caller", "Numbers"]
-
-
 def test_a_root_flow_beside_the_condition_is_independent():
     rule = RULE.replace(
         "bloom_hits_at_least(",
@@ -292,6 +270,18 @@ def test_a_repeated_positive_spends_no_lookup(monkeypatch):
     monkeypatch.setattr(oracle_module, "MAX_BLOOM_LOOKUPS", 3)
     result = scanner().scan_data(history(" ".join([A] * 50), B, C))
     assert result.is_complete and result.rule_matches == ["Numbers"]
+
+
+def test_a_repeated_miss_spends_another_lookup(monkeypatch):
+    # Only positives are remembered: a repeated negative is looked up again and counts
+    # against the cap, so a cap of three is reached before the second positive.
+    monkeypatch.setattr(oracle_module, "MAX_BLOOM_LOOKUPS", 3)
+    rule = RULE.replace(", 3)", ", 2)")
+    result = scanner(rule).scan_data(history(f"{NEG} {NEG} {A} {B}"))
+    assert result.completion_state == "incomplete" and result.rule_matches == []
+    assert [f.category for f in result.failures] == [ScanFailureCategory.EVALUATION_LIMIT]
+    monkeypatch.setattr(oracle_module, "MAX_BLOOM_LOOKUPS", 4)
+    assert scanner(rule).scan_data(history(f"{NEG} {NEG} {A} {B}")).rule_matches == ["Numbers"]
 
 
 def test_a_negated_condition_is_incomplete_at_the_lookup_limit(monkeypatch):
@@ -503,3 +493,61 @@ def test_the_executor_gives_the_oracle_the_events_and_the_rule_deadline(monkeypa
     assert scanner().scan_data(history(A, B, C)).rule_matches == ["Numbers"]
     ((events, time_left),) = seen
     assert events == 3 and time_left is remaining_evaluation_time
+
+
+CALL = 'bloom_hits_at_least(messages, $candidate, "individual_numbers", 3)'
+SUPPORTED = [
+    CALL,
+    f"not {CALL}",
+    f"{CALL} and len(messages) > 0",
+    f"{CALL} or len(messages) > 100",
+    f"not ({CALL} or len(messages) > 100)",
+    f"len(messages) > 100 or not not {CALL}",
+]
+
+
+def _exposed(result) -> str:
+    """Everything a scan result can show: explanations, decision paths, traces, errors."""
+    return "\n".join(
+        [
+            json.dumps([evidence.to_dict() for evidence in result.explanations or ()]),
+            repr(result.decision_paths),
+            repr(result.rule_traces),
+            json.dumps(result.evaluation_errors, default=str),
+            repr(result),
+        ]
+    )
+
+
+@pytest.mark.parametrize("condition", SUPPORTED)
+@pytest.mark.parametrize("matching", [True, False])
+def test_supported_compositions_expose_no_candidate(condition, matching):
+    rule = RULE.replace(CALL, condition)
+    conversation = history(f"x {A}", f"y {B}", f"z {C}" if matching else f"z {NEG}")
+    runtime = QuarryConfig(
+        config_version=2,
+        bloom_filters={"individual_numbers": BloomFilter.from_bytes(FILTER)},
+    )
+    policy = compile_policy(rule, runtime_config=runtime)
+    for explain in (True, "support"):
+        results = [scanner(rule).scan_data(conversation, enable_explain=explain)]
+        results += asyncio.run(
+            policy.scan_many_async(
+                [conversation],
+                explain=explain,
+                record_traces=True,
+                decision_paths=True,
+                explore_rate=1.0,
+            )
+        )
+        for result in results:
+            assert result.is_complete
+            exposed = _exposed(result)
+            assert not any(c in exposed for c in (A, B, C, NEG)), condition
+            assert '"start"' not in exposed and "message_index" not in exposed
+
+
+def test_non_bloom_rules_keep_their_excerpts():
+    rule = RULE.replace(CALL, 'all m in user_messages where m.content contains "0000"')
+    result = scanner(rule).scan_data(history(A, B), enable_explain=True)
+    assert result.rule_matches == ["Numbers"] and A in _exposed(result)

@@ -125,15 +125,39 @@ def test_an_unsupported_shape_fails_to_load(old, new):
     "condition",
     [
         f"not {CALL}",
+        f"not not {CALL}",
         f'user_said("x") and {CALL}',
-        f'any m in user_messages where (m.content contains "x" and {CALL})',
+        f"{CALL} or (len(messages) > 3 and not {CALL})",
         # A flow beside the session-wide condition, not reading it, is independent.
         f'{CALL} and user_said("x") before user_said("y")',
         f'(user_said("x") before user_said("y")) or {CALL}',
+        f'(any m in user_messages where m.content contains "x") and {CALL}',
     ],
 )
 def test_boolean_composition_loads(condition):
     DSLScanner(_config(_with_condition(condition), individual_numbers=build_filter([])))
+
+
+# The condition is allowed only under `and`, `or` and `not` from the rule's root: inside a
+# comprehension, a called rule or an alias, its evaluation would be cited through the
+# enclosing element's evidence (excerpts or message spans of candidate-bearing messages).
+@pytest.mark.parametrize(
+    "condition",
+    [
+        f"any m in user_messages where {CALL}",
+        f"all m in user_messages where {CALL}",
+        f'any m in user_messages where (m.content contains "x" and {CALL})',
+        f'all m in user_messages where (m.content contains "x" or not {CALL})',
+        f"count([m for m in user_messages if {CALL}]) > 0",
+        f"any t in tools where {CALL}",
+        f"{CALL} as hit and hit",
+        # Without parentheses `and` belongs to the comprehension body.
+        f'any m in user_messages where m.content contains "x" and {CALL}',
+    ],
+)
+def test_the_condition_cannot_be_nested_below_a_root_boolean(condition):
+    with pytest.raises(RuleError, match="bloom_hits_at_least"):
+        DSLScanner(_config(_with_condition(condition), individual_numbers=build_filter([])))
 
 
 # A count over the whole history cannot say how many hits had been seen by an earlier
@@ -178,26 +202,30 @@ condition:
 @pytest.mark.parametrize(
     "condition",
     [
+        "counted(messages)",
+        "counted(user_messages)",
+        "not counted(messages)",
+        'user_said("x") and counted(messages)',
         'counted(messages) before user_said("x")',
         'user_said("x") until counted(messages)',
         'any m in user_messages where (m.content contains "a" and counted(messages)) '
         'before user_said("x")',
     ],
 )
-def test_a_called_rule_with_the_condition_cannot_be_a_temporal_operand(condition):
+def test_a_called_rule_with_the_condition_is_rejected(condition):
     with pytest.raises(RuleError, match="bloom_hits_at_least"):
         DSLScanner(_config(_called(condition), individual_numbers=build_filter([])))
 
 
-def test_a_called_rule_with_the_condition_loads_beside_a_flow():
-    rule = _called('counted(messages) and user_said("x") before user_said("y")')
-    scanner = DSLScanner(_config(rule, individual_numbers=build_filter([])))
-    assert scanner.resource_requirements["bloom_filters"] == {"individual_numbers"}
-
-
-def test_a_called_rule_names_its_filter_as_a_requirement():
+@pytest.mark.parametrize(
+    "condition",
+    [f"true or {CALL}", f"{CALL} or true", f"false and {CALL}", f"{CALL} and false"],
+)
+def test_a_folded_condition_still_needs_its_filter_configured(condition):
+    rule = _with_condition(condition)
+    DSLScanner(_config(rule, individual_numbers=build_filter([])))
     with pytest.raises(ResourcePreparationError, match="individual_numbers"):
-        DSLScanner(_config(_called("counted(messages)"), other=build_filter([])))
+        DSLScanner(_config(rule, other=build_filter([])))
 
 
 def test_the_rule_has_no_quality_warning_and_a_readable_description():

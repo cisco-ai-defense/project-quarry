@@ -3160,8 +3160,10 @@ class _Compiler:
         declared with the `regex` modifier and no other. A positive lookup is a Bloom filter
         answer, not proof that the text belongs to the original set.
 
-        The count covers every message in the scanned conversation, so the condition cannot
-        be an operand of `before`, `after` or `until`; write it beside the flow instead.
+        The count covers every message in the scanned conversation and names none of them in
+        evidence. Combine it with other conditions only through `and`, `or` and `not`; it
+        cannot be inside a comprehension, a called rule, an alias, or a `before`, `after` or
+        `until` operand.
         """
         surfaces = surface_names(domain="event", model_input=True)
         if not (isinstance(messages, Identifier) and messages.name in surfaces):

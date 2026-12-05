@@ -33,6 +33,7 @@ from quarry.decision_report import conversation_sha256, explores, scanner_digest
 from quarry.engine.contracts import CompiledRuleArtifact
 from quarry.input_registry import InputRegistry
 from quarry.inputs import InputAdapter, adapter_fingerprints
+from quarry.integrations.resources import requirements_from_artifact
 from quarry.language.runtime import surface_names
 from quarry.safety.limits import SafetyLimits, json_size
 from quarry.safety.timer import (
@@ -294,9 +295,11 @@ class CompiledPolicy:
             for name, configuration in model_configuration.items()
         }
         input_hashes, adapter_hashes = _referenced_input_hashes(scanner, artifact)
+        # Pin what the executable artifact reads. Admission already required every authored
+        # name; a call folded away (`true or ...`) reads no filter, so nothing pins it.
         bloom_filter_hashes = {
             name: scanner.config.bloom_filters[name].sha256
-            for name in sorted(scanner.resource_requirements.get("bloom_filters", set()))
+            for name in sorted(requirements_from_artifact(artifact)["bloom_filters"])
         }
         digest = _canonical_sha256(
             _policy_identity(

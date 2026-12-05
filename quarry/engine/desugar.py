@@ -411,7 +411,6 @@ class Desugarer:
     def flow(self, node: FlowOp, scope, source: FlowOp | None = None) -> C.Formula:
         """Desugar a flow node into a core formula."""
         source = source or node
-        _reject_session_counts(node)
         if self._t.contains_model_call(node):
             raise UnsupportedConstruct("model calls cannot be operands of temporal flow")
         if node.operator == "until":
@@ -825,21 +824,34 @@ class Desugarer:
         return found
 
 
-def _reject_session_counts(node: FlowOp) -> None:
-    """A conversation-wide count cannot be read at one event of a flow.
+def reject_nested_session_counts(condition) -> None:
+    """Allow a conversation-wide count only under ``and``, ``or`` and ``not`` from the root.
 
-    ``bloom_hits_at_least`` counts every scanned message, so as (part of) an operand it would
-    see turns after the event being ordered. Every spelling reaches this syntax walk: an alias
-    is substituted before its flow is desugared, and a called rule's body is linked into the
-    operand as a comprehension condition.
+    ``bloom_hits_at_least`` counts every scanned message and its own evidence names none of
+    them. Anywhere else it would be read through an enclosing construct whose evidence cites
+    events: a comprehension (its element's excerpts, or every element of a universal), a
+    called rule (spans of its selected messages), an alias, or a before/after/until operand
+    (which would also read turns after the ordered event). A called rule's body is linked
+    into the condition as a comprehension, so this one walk of the authored syntax covers it.
     """
-    for operand in (node.left, node.right):
-        for child in walk_condition_nodes(operand):
-            if isinstance(child, FunctionCall) and child.name in SESSION_COUNT_FUNCTIONS:
-                raise UnsupportedConstruct(
-                    f"{child.name}() counts the whole scanned conversation and cannot be "
-                    "part of a before/after/until operand; write it beside the flow"
-                )
+
+    def visit(node, at_root: bool) -> None:
+        if isinstance(node, FunctionCall) and node.name in SESSION_COUNT_FUNCTIONS and not at_root:
+            raise UnsupportedConstruct(
+                f"{node.name}() counts the whole scanned conversation and can be combined "
+                "only with and, or and not; it cannot be inside a comprehension, a called "
+                "rule, an alias, or a before/after/until operand"
+            )
+        boolean = (
+            isinstance(node, BinaryOp)
+            and not isinstance(node, FlowOp)
+            and node.operator in ("and", "or")
+        ) or (isinstance(node, UnaryOp) and node.operator == "not")
+        for child in iter_condition_children(node):
+            visit(child, at_root and boolean)
+
+    if condition is not None:
+        visit(condition, True)
 
 
 def _name_variants(node) -> list:

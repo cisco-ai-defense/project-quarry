@@ -24,6 +24,7 @@ import orjson
 import pytest
 
 from quarry.config import QuarryConfig
+from quarry.integrations.resources import ResourcePreparationError
 from quarry.policy import compile_policy
 from quarry.policy_serialization import load_compiled_policy
 from quarry.types.bloom import BloomFilter
@@ -189,7 +190,11 @@ def test_load_rejects_a_bloom_atom_whose_pattern_re2_cannot_compile():
     _check_bloom_atoms(compile_rule(DSLParser().parse(RULE)).artifact)
 
 
-def test_a_called_rule_pins_the_filter_it_reads():
+def test_load_rejects_a_called_rule_that_counts_bloom_hits(monkeypatch):
+    # The compiler rejects this shape; a document built while that check was disabled
+    # must not load either, since a called rule's evidence cites its selected messages.
+    import quarry.engine.lower as lower_module
+
     source = (
         RULE
         + """rule "Caller"
@@ -199,15 +204,45 @@ condition:
     counted(user_messages)
 """
     )
-    policy = compile_policy(source, entry_rule="Caller", runtime_config=_runtime(other=OTHER))
+    monkeypatch.setattr(lower_module, "reject_nested_session_counts", lambda condition: None)
+    encoded = compile_policy(source, entry_rule="Caller", runtime_config=_runtime()).to_bytes()
+    monkeypatch.undo()
+    with pytest.raises(ValueError, match="called rule"):
+        load_compiled_policy(encoded, runtime_config=_runtime())
+
+
+CALL = 'bloom_hits_at_least(messages, $candidate, "individual_numbers", 3)'
+FOLDED = [f"true or {CALL}", f"{CALL} or true", f"false and {CALL}", f"{CALL} and false"]
+
+
+@pytest.mark.parametrize("condition", FOLDED)
+def test_a_folded_condition_round_trips_without_a_pin(condition):
+    rule = RULE.replace(CALL, condition)
+    policy = compile_policy(rule, runtime_config=_runtime(), evidence_key=KEY)
     encoded = policy.to_bytes()
-    assert orjson.loads(encoded)["bloom_filters"] == {
-        "individual_numbers": hashlib.sha256(FILTER).hexdigest()
-    }
+    assert "bloom_filters" not in orjson.loads(encoded)
+    expected = ["Numbers"] if condition.startswith(("true", CALL + " or")) else []
+    # The executable artifact reads no filter, so reload needs none and ignores a changed one.
+    for runtime in (None, QuarryConfig(config_version=2), _runtime(build_filter([A]))):
+        loaded = load_compiled_policy(encoded, runtime_config=runtime)
+        assert loaded.to_bytes() == encoded and loaded.policy_digest == policy.policy_digest
+        assert loaded.scan(history(A, B, C)).rule_matches == expected
+    # Admission still names the authored filter when compiling from source.
+    with pytest.raises(ResourcePreparationError, match="individual_numbers"):
+        compile_policy(rule, runtime_config=QuarryConfig(config_version=2))
+
+
+@pytest.mark.parametrize("condition", [CALL, f"not {CALL}", f"{CALL} or len(messages) > 100"])
+def test_a_reloaded_policy_exposes_no_candidate(condition):
+    rule = RULE.replace(CALL, condition)
+    encoded = compile_policy(rule, runtime_config=_runtime()).to_bytes()
     loaded = load_compiled_policy(encoded, runtime_config=_runtime())
-    assert loaded.scan(history(A, B, C)).rule_matches == ["Caller"]
-    with pytest.raises(ValueError, match="individual_numbers"):
-        load_compiled_policy(encoded, runtime_config=_runtime(build_filter([A])))
+    for conversation in (history(A, B, C), history(A, B, "000000000005")):
+        for explain in (True, "support"):
+            result = loaded.scan(conversation, explain=explain)
+            exposed = repr(result) + repr([e.to_dict() for e in result.explanations or ()])
+            assert not any(c in exposed for c in (A, B, C, "000000000005"))
+    assert not any(c in repr(loaded.decision_tree()) for c in (A, B, C))
 
 
 def test_the_filter_identity_is_part_of_the_policy_digest():

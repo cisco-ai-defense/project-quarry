@@ -488,10 +488,16 @@ def serialize_compiled_policy(policy: CompiledPolicy) -> bytes:
     scanner = policy._scanner
     artifact = scanner.compiled_rules[policy._rule_name]
     derived_requirements = requirements_from_artifact(artifact)
+    # Admission checks the authored Bloom filter names, which include a call the compiler
+    # folded away; the artifact must read no name admission did not check.
     mismatched_requirements = sorted(
         name
         for name in _RESOURCE_REQUIREMENT_KEYS
-        if derived_requirements[name] != scanner.resource_requirements.get(name, set())
+        if (
+            not derived_requirements[name] <= scanner.resource_requirements.get(name, set())
+            if name == "bloom_filters"
+            else derived_requirements[name] != scanner.resource_requirements.get(name, set())
+        )
     )
     if mismatched_requirements:
         raise RuntimeError(
@@ -1248,6 +1254,17 @@ def _checked_bloom_filters(value, requirements, config) -> dict[str, str]:
     return recorded
 
 
+def _called_rules_count_bloom_hits(artifact: CompiledRuleArtifact) -> bool:
+    """Whether a called rule, at any depth, has a Bloom count: the compiler rejects that
+    shape because a called rule's evidence cites spans of its selected messages."""
+
+    return any(
+        any(spec.predicate == "bloom_hits" for spec in check.atom_specs.values())
+        or _called_rules_count_bloom_hits(check)
+        for check in artifact.split_checks.values()
+    )
+
+
 def _check_bloom_atoms(artifact: CompiledRuleArtifact) -> None:
     """Accept a ``bloom_hits`` atom only in the exact shape the compiler emits.
 
@@ -1385,6 +1402,8 @@ def load_compiled_policy(
             f"runtime config_version {config.config_version} does not match {config_version}"
         )
     input_hashes, adapter_hashes = _checked_inputs(value, artifact, config, input_adapters)
+    if _called_rules_count_bloom_hits(artifact):
+        raise _fail("a called rule cannot count Bloom filter hits")
     bloom_filter_hashes = _checked_bloom_filters(value, requirements, config)
     missing_texts = sorted(set(text_resources) - set(config.judge_prompts))
     if missing_texts:
