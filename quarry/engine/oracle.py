@@ -38,9 +38,10 @@ layer).
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import math
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass, replace
 
 from quarry.engine import matchers as _M
@@ -49,16 +50,28 @@ from quarry.engine.atoms import POSITION_FIELD_SEP as _POSITION_FIELD_SEP
 from quarry.engine.atoms import POSITION_GROUP_SEP as _POSITION_GROUP_SEP
 from quarry.engine.captures import ElementBinding, matches_for
 from quarry.engine.events import in_window
+from quarry.engine.pacing import Pacer
 
 # Predicates whose grounding requires an external detector backend (MODEL/LLM/YARA). The
 # compiler emits all of them with predicate "external"; the older names are accepted too.
 _EXTERNAL_PREDS = ("model_scan", "model_score", "external")
 ExternalText = str | tuple[str, ...]
+# Distinct candidates one Bloom count may look up per scan. Read at call time.
+MAX_BLOOM_LOOKUPS = 1_000_000
 
 
 class DetectorUnavailable(Exception):
     """Raised when an external (MODEL/LLM/YARA) atom is grounded but no detector backend
     was provided. Surfaced (not silenced) per the failure-policy contract."""
+
+
+class BloomFilterUnavailable(Exception):
+    """A rule reads a Bloom filter that this scan's static environment does not carry. An
+    error, never a negative lookup."""
+
+
+class BloomLookupLimitExceeded(Exception):
+    """A Bloom count reached ``MAX_BLOOM_LOOKUPS`` distinct lookups before it was decided."""
 
 
 class ExtensionStateUnavailable(Exception):
@@ -137,8 +150,15 @@ class Oracle:
         static_env=None,
         async_detector: AsyncDetector | None = None,
         regex_backend: _M.RegexBackend | None = None,
+        events: tuple = (),
+        time_left: Callable[[], float | None] | None = None,
     ):
         self._static = static_env
+        # The scan's events, read by conversation-wide counts grounded at the boot step.
+        self._events = events
+        # The caller's remaining deadline (seconds, or None for none). Long local work checks
+        # it when it pauses and before it answers, so it cannot answer after the deadline.
+        self._time_left = time_left
         # Regex backend for local text matchers. Defaults to the pure stdlib backend; the
         # scanner injects the RE2 backend, which is linear in the input, so a ReDoS
         self._regex = regex_backend or _M.PURE_REGEX
@@ -247,6 +267,13 @@ class Oracle:
     async def ground_async(self, spec: AtomSpec, where, binding: str | None = None) -> Grounded:
         """Async counterpart of :meth:`ground`; awaits the injected async detector for
         external atoms. Shares the same scan-local cache as the sync path."""
+        if spec.predicate == "bloom_hits" and spec.domain is AtomDomain.STATIC:
+            key = self._key(spec, where, binding)
+            hit = self._cache.get(key)
+            if hit is None:
+                hit = Grounded(await self._bloom_hits_async(spec))
+                self._cache[key] = hit
+            return hit
         if not self._is_external(spec):
             return self.ground(spec, where, binding)
         key = self._key(spec, where, binding)
@@ -396,6 +423,9 @@ class Oracle:
     def _ground_static(self, spec: AtomSpec, where, binding: str | None) -> Grounded:
         # Static atoms are grounded against the StaticEnvironment (boot step). An EVENT
         # ground call for a static atom (shouldn't happen) is False.
+        if spec.predicate == "bloom_hits":
+            # Before the missing-environment answer: a filter that is not there is an error.
+            return Grounded(self._bloom_hits(spec))
         if self._static is None:
             return Grounded(False)
         if spec.selector == CAPTURE_VALUE:
@@ -433,6 +463,85 @@ class Oracle:
         if spec.selector == "messages" and self._is_external(spec):
             return self._apply_text_predicate(spec, "", binding)
         return Grounded(False)
+
+    def _check_deadline(self) -> None:
+        if self._time_left is None:
+            return
+        remaining = self._time_left()
+        if remaining is not None and remaining <= 0:
+            raise TimeoutError("the rule deadline expired during a Bloom filter count")
+
+    def _bloom_steps(self, spec: AtomSpec) -> Generator[None, None, bool]:
+        """Count distinct full regex matches that test positive, across the scan's events.
+
+        The one implementation behind the sync and async drivers. It yields at every point
+        where work may pause: before each event, whether or not it is selected or has
+        matches, and after each raw match, including an empty or repeated one. Between two
+        yields it performs at most one RE2 step over one message's content and one lookup.
+        Only positives are kept, so memory is at most ``n - 1`` strings; candidate text never
+        leaves this function, in a result or an error.
+        """
+        name = spec.value_expr_key.removeprefix("bloom:")
+        filters = getattr(self._static, "bloom_filters", None) or {}
+        bloom = filters.get(name)
+        if bloom is None:
+            raise BloomFilterUnavailable(f"Bloom filter {name!r} is not available to this scan")
+        needed = int(spec.number if spec.number is not None else 1)
+        pattern = spec.patterns[0]
+        positives: set[str] = set()
+        lookups = 0
+        for event in self._events:
+            yield
+            if spec.selector not in event.surface_tags:
+                continue
+            text = _M.field_text(event.source, "content")
+            if not text:
+                continue
+            for candidate in self._regex.iter_match_texts(pattern, text, 0):
+                yield
+                if not candidate or candidate in positives:
+                    continue
+                if lookups >= MAX_BLOOM_LOOKUPS:
+                    raise BloomLookupLimitExceeded(
+                        f"Bloom filter {name!r} reached {MAX_BLOOM_LOOKUPS} lookups "
+                        "before the threshold was decided"
+                    )
+                lookups += 1
+                if bloom.contains(candidate):
+                    positives.add(candidate)
+                    if len(positives) >= needed:
+                        return True
+        return False
+
+    def _bloom_hits(self, spec: AtomSpec) -> bool:
+        """Drive :meth:`_bloom_steps` synchronously, checking the deadline when a pause is due
+        and before answering."""
+        steps = self._bloom_steps(spec)
+        pacer = Pacer()
+        while True:
+            try:
+                next(steps)
+            except StopIteration as done:
+                self._check_deadline()
+                return done.value
+            if pacer.due():
+                self._check_deadline()
+
+    async def _bloom_hits_async(self, spec: AtomSpec) -> bool:
+        """Drive :meth:`_bloom_steps` on the event loop: hand control back whenever a pause is
+        due, so other tasks and the rule's own timeout run, and check the deadline there and
+        before answering."""
+        steps = self._bloom_steps(spec)
+        pacer = Pacer()
+        while True:
+            try:
+                next(steps)
+            except StopIteration as done:
+                self._check_deadline()
+                return done.value
+            if pacer.due():
+                await asyncio.sleep(0)
+                self._check_deadline()
 
     def _apply_predicate(self, spec: AtomSpec, source, binding, event) -> Grounded:
         """Apply a per-event predicate against ``source`` (a Message/ToolCall/dict)."""

@@ -61,7 +61,7 @@ from quarry.engine.flow_requirements import (
 )
 from quarry.engine.matchers import MISSING, truth
 from quarry.engine.matchers import compare as _compare
-from quarry.engine.oracle import Grounded
+from quarry.engine.oracle import BloomFilterUnavailable, BloomLookupLimitExceeded, Grounded
 from quarry.engine.witness import MAX_JUDGE_REASONS, ModelResultEvidence, build_evidence
 from quarry.input_registry import InputRegistry, MissingInputState
 from quarry.inputs import InputAdapter, load_input_adapters
@@ -142,6 +142,10 @@ def _failure_category(error: Exception) -> ScanFailureCategory:
         return ScanFailureCategory.RESOURCE
     if issubclass(error_type, EvaluationError):
         return ScanFailureCategory.EVALUATION
+    if issubclass(error_type, BloomLookupLimitExceeded):
+        return ScanFailureCategory.EVALUATION_LIMIT
+    if issubclass(error_type, BloomFilterUnavailable):
+        return ScanFailureCategory.RESOURCE
     return ScanFailureCategory.UNKNOWN
 
 

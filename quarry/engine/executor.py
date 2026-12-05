@@ -576,6 +576,8 @@ async def evaluate_async(
         static_env=evaluation_input.static,
         async_detector=async_detector,
         regex_backend=regex_backend,
+        events=evaluation_input.events,
+        time_left=time_left,
     )
     events = evaluation_input.events
     trace_builder = _TraceBuilder()
