@@ -187,6 +187,11 @@ class SlidingTTLCache(MutableMapping):
         self._sizes.clear()
         self._byte_total = 0
 
+    def _peek(self, key: Any, default: Any) -> Any:
+        """Inspect identity for invalidation without refreshing a different reply's TTL."""
+        entry = self._entries.get(key)
+        return default if entry is None else entry[0]
+
     def clear_results(self) -> None:
         """Drop completed results while retaining calls that are still running."""
 
@@ -219,6 +224,13 @@ _SAFE_SHALLOW_TYPE_IDS = frozenset(
 _BUFFER_OWNER_TYPE_IDS = frozenset(map(id, (bytes, bytearray, array.array)))
 _TYPE_MRO = type.__dict__["__mro__"]
 _TYPE_NAMESPACE = type.__dict__["__dict__"]
+
+
+def _shallow_bytes(value: Any) -> int:
+    """Size an object without invoking user-defined type or sizing hooks."""
+    if id(type(value)) in _SAFE_SHALLOW_TYPE_IDS:
+        return sys.getsizeof(value)
+    return object.__sizeof__(value)
 
 
 def _result_bytes(value: Any, limit: int) -> int:
@@ -274,9 +286,8 @@ def _result_bytes_bounded(value: Any, limit: int, overflow: int) -> int:
             continue
         seen.add(identity)
         kind = type(item)
-        safe_builtin = id(kind) in _SAFE_SHALLOW_TYPE_IDS
         try:
-            total += sys.getsizeof(item) if safe_builtin else object.__sizeof__(item)
+            total += _shallow_bytes(item)
         except (TypeError, ValueError, OverflowError):
             return overflow
         if total > limit:
@@ -302,7 +313,7 @@ def _result_bytes_bounded(value: Any, limit: int, overflow: int) -> int:
                     buffer_bytes[id(owner)] = visible
                     if total > limit:
                         return overflow
-        elif safe_builtin and kind is not SimpleNamespace:
+        elif id(kind) in _SAFE_SHALLOW_TYPE_IDS and kind is not SimpleNamespace:
             continue
         else:
             namespace = None
@@ -536,12 +547,19 @@ class AsyncFunctionCache:
             finally:
                 await self._leave(pending)
 
-    def forget(self, key: bytes) -> None:
+    def forget(self, key: bytes, *, expected: Any = _MISSING) -> None:
         """Drop the result kept under ``key``, so the next caller calls again; a call
-        running under it is kept."""
+        running under it is kept. With ``expected``, invalidate only that physical reply,
+        without touching a replacement reply's expiry or recency."""
 
         with self._lock:
-            if not isinstance(self._store.get(key), _Pending):
+            store = self._store
+            value = (
+                store._peek(key, _MISSING)
+                if expected is not _MISSING and isinstance(store, SlidingTTLCache)
+                else store.get(key, _MISSING)
+            )
+            if not isinstance(value, _Pending) and (expected is _MISSING or value is expected):
                 self._store.pop(key, None)
 
     def _start(

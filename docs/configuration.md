@@ -44,6 +44,177 @@ texts:
 
 An inline text value also works. A rule reads it with `text_ref("policy")`. Keep policy text and credentials out of logs.
 
+## Content transforms
+
+Version 2 model inputs can apply named, reviewed local transforms to message text:
+
+```yaml
+transforms:
+  normalized:
+    operations:
+      - op: strip
+      - op: casefold
+      - op: replace
+        old: "legacy-label"
+        new: "category"
+```
+
+Use the transform as `messages.transform("normalized")`. The receiver can also be a message
+selection, filter, slice, composition, or another transformed value. Transform names are literal
+and must exist when the rule compiles.
+
+The operation allowlist is `strip`, `casefold`, literal `replace`, `prefix`, and `suffix`.
+`replace.old` must not be empty. Operations never execute custom code, read files, call a model,
+or resolve another transform. Configuration is immutable and rejects unknown fields and value
+types.
+
+Transforms apply independently to string content and each text part of multimodal content.
+Non-text parts, roles, message indexes, and tool-call/response links are preserved. Inserted text
+has no source position; a span that touches it is rejected instead of receiving invented
+coordinates. Replacements map to the complete source range they replaced, deletions map no output,
+and unchanged characters retain exact message and content-part offsets.
+
+The registry supports at most 64 transforms; an operation plan has at most 16 operations. A rule
+may apply at most 16 transforms in one expression. Operation-plan work is capped at 1,000,000 input characters,
+2,000,000 output characters, 8x expansion plus 4,096 inserted characters, 8,192 provenance
+segments, and 4,000,000 character-work units. `strip` uses Unicode whitespace rules; `casefold`
+processes each Unicode character deterministically and maps expansions back to that character.
+
+Named transforms can also use adapters registered by the host application:
+
+```yaml
+transforms:
+  upper:
+    adapter: uppercase
+    settings: {}
+    parts: [text]
+  extracted:
+    model: extractor
+    parts: [image_url]
+```
+
+The `adapter` form receives an immutable `LocalTransformConfig` containing bounded JSON
+`settings`. The `model` form names a configured model alias and passes its `InferenceModelConfig`
+to that model's adapter. These forms cannot be mixed with each other or with `operations`.
+The host registers adapter instances with `ModelInferenceBackend`; configuration never imports
+adapter code. An adapter declares `transform_parts` as a tuple of supported types (`text`,
+`image_url`, `input_audio`) and implements `transform(config, part, *, timeout=None)`:
+
+```python
+class Uppercase:
+    local = True
+    transform_parts = ("text",)
+
+    def transform(self, config, part, *, timeout=None):
+        return part["text"].upper()
+
+
+backend = ModelInferenceBackend(config, adapters={"uppercase": Uppercase()})
+```
+
+The method may be synchronous or asynchronous. Synchronous adapters must check deadlines during
+long work. A transform adapter must declare a boolean `local`: `True` for an `adapter` entry and
+`False` for a `model` entry. A mismatch fails while loading rules. Omitting `parts` selects every
+type the adapter declares; other parts pass through. Adapter capabilities may be a tuple or
+`frozenset`; configuration `parts` remains a list.
+Selected media parts become text parts in their original positions. Local work does not consume
+model-call budget. Model-backed work uses the configured alias's limiter, timeout, retry and
+model-call budget, sharing identical requests and validating results before cache admission.
+
+An adapter returns a string or `TransformResult(text, runs)`. Each immutable `TransformRun`
+contains an output `[start, end)` range, optional `source_start`/`source_end` character offsets,
+and `kind="linear"` or `"whole"`. Runs must cover the output in order, without gaps or overlap.
+Linear ranges have equal input/output lengths; whole ranges associate their output with the
+complete source range. A changed plain string reply maps to the entire input text. Media output
+has no input character offsets and instead reports its source message/content part. Results are
+bounded and validated before caching; malformed results are errors, not provider refusals.
+
+Prepared policies contain a configuration fingerprint rather than adapter settings. Reload them
+with the same transform registry and registered capabilities. Changed or missing definitions fail
+at load time. Model-backed transforms cannot run inside local map values, selection predicates,
+or conditional predicates.
+
+Deterministic part adapters can explicitly share validated results across instances and scans:
+
+```python
+from quarry.types.adapter_transforms import TransformCacheIdentity
+
+
+class Uppercase:
+    local = True
+    transform_parts = ("text",)
+    transform_cache = TransformCacheIdentity("application.uppercase", "1")
+
+    def transform(self, config, part, *, timeout=None):
+        return part["text"].upper()
+```
+
+The namespace names the implementation; change its version whenever behavior outside
+`LocalTransformConfig` changes. A versioned adapter must be deterministic from that identity,
+its complete configuration and the complete wire part. Mutable adapter state, ambient request
+context and unversioned external resources must not affect its output. Omitting `transform_cache`
+or setting it to `None` keeps the existing instance-local cache and per-message execution behavior.
+The namespace also defines the host's reuse boundary: use separate namespaces or settings for
+different tenants or security domains.
+
+Shared results contain relative input ranges. Each read validates the record's request binding,
+integrity, text and origin map, then composes it with the current message and part positions.
+A malformed or mismatched record is removed and recomputed once; invalid adapter output is never
+admitted. The process cache's existing byte, entry and expiry limits apply. No external storage
+service is configured by this declaration.
+
+The message pipeline uses ordered windows of at most 16 parts for versioned adapters, splitting
+them further to keep each batch within the existing aggregate input limit. Output and mapping
+budgets remain enforced. Valid completed items can survive a failed batch; cancelled or failed
+items are recomputed on retry. All owned batch work finishes or cancels before failure returns.
+`ModelInferenceBackend.transform_units(name, units)` exposes the same bounded ordered operation
+to hosts. Unversioned adapters execute sequentially through their existing single-part hooks.
+
+Reuse adds hashing and validation work. From a source checkout, run
+`uv run --frozen python scripts/benchmark_transform_cache.py` to compare cheap uppercase,
+JSON projection and a deliberately expensive deterministic CPU workload. The report includes
+adapter calls, elapsed samples, retained-result estimates, and matching output/current-origin
+digests. Choose opt-in reuse using workloads representative of the adapter.
+
+The [example run](benchmarks/shared-transform-cache-example.json) uses three alternating samples,
+32 parts, four instances and eight distinct inputs. Both modes have identical output and current
+origin digests; shared mode makes eight adapter calls instead of 128. In that local run, median
+unversioned/shared time ratios were 0.63 for uppercase, 0.95 for JSON projection, and 4.21 for the
+CPU workload (ratios above one favor reuse). These are controlled examples, not general latency
+or memory guarantees; the inexpensive workloads show why sharing is an explicit host choice.
+
+A local adapter can instead implement `transform_messages(config, wire_messages)`. This method
+receives the selected messages once and returns one wire message per input in the same order.
+The operation runs locally without caching, model-call charges or rate-limiter tickets. Do not
+set `parts` for a whole-message adapter. If both transform methods exist, `transform_messages`
+takes precedence.
+
+Each output must be the original wire value or a valid message holding the same flattened text.
+A changed message and its source must make no tool calls. For example, a host can reinterpret an
+assistant's plain text as a user turn:
+
+```python
+class AssistantTextAsUser:
+    local = True
+
+    def transform_messages(self, config, messages):
+        return [
+            {"role": "user", "content": message["content"]}
+            if message["role"] == "assistant"
+            and not message.get("tool_calls")
+            and isinstance(message.get("content"), str)
+            else message
+            for message in messages
+        ]
+```
+
+Role views and tool-result associations follow the rewritten value. Message indexes and character
+provenance still point to the source conversation. A changed non-text layout retains message-level
+context rather than inventing original content-part indexes. The message view
+keeps each selected occurrence independently, so two occurrences of the same source message
+may receive different roles, metadata, or content-part layouts. Slices, role selections and
+later transforms preserve those variants while their source indexes remain unchanged.
+
 ## Model aliases
 
 A model alias names an adapter, model, and the operations a rule may use. Here is a score alias:
@@ -140,3 +311,11 @@ definitions after environment references expand. Each referenced environment var
 before inheritance fanout is charged. Templates are load-time configuration only; after
 resolution, models use the same strict validation and immutable runtime representation as fully
 written-out aliases.
+
+Prepared policies bind registered transforms to their complete reviewed definition. This layer
+uses compiler 13 and compiled-policy format 9. Recompile artifacts from earlier compiler versions or
+formats from their saved rule source. Format 9 records transform resource requirements. Compiler 13
+retains occurrence-specific message selection and binds decoded tool arguments to the rule that reads them.
+
+Adapter diagnostics omit host exception messages and arbitrary exception details. Known retry
+and refusal codes are retained so model accounting and recovery still apply.

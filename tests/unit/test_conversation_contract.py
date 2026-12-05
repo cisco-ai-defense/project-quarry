@@ -191,7 +191,7 @@ _HELLO = {"role": "user", "content": "hello"}
         ),
         pytest.param(
             {"messages": [{"role": "tool", "tool_call_id": "call_1", "content": ["result"]}]},
-            "Tool message at index 0 must have string 'content'",
+            "Message at index 0 content[0] must be an object",
             id="tool-content-parts",
         ),
         pytest.param(
@@ -225,11 +225,6 @@ _HELLO = {"role": "user", "content": "hello"}
             id="empty-call-id",
         ),
         pytest.param(
-            {"messages": [{"role": "assistant", "tool_calls": [{**_call(), "type": "custom"}]}]},
-            "must use type='function' with a function object",
-            id="custom-call-type",
-        ),
-        pytest.param(
             {
                 "messages": [
                     {
@@ -242,11 +237,6 @@ _HELLO = {"role": "user", "content": "hello"}
             },
             "tool_calls[0].function has unsupported keys: ['id']",
             id="extra-call-function-key",
-        ),
-        pytest.param(
-            {"messages": [{"role": "assistant", "tool_calls": [_call(name="")]}]},
-            "function must have a non-empty string 'name'",
-            id="empty-call-name",
         ),
         pytest.param(
             {
@@ -453,19 +443,20 @@ _TWO_CALLS = {
 
 
 @pytest.mark.parametrize(
-    "condition",
+    ("condition", "matched"),
     [
-        'called_tool("lookup") and called_tool("search")',
-        'any call in get_tool_calls("lookup") where call.arguments.q contains "x"',
-        'any call in get_tool_calls("search") where call.arguments.q contains "hi"',
+        ('called_tool("lookup") and called_tool("search")', True),
+        ('any call in get_tool_calls("lookup") where call.arguments.q contains "x"', False),
+        ('any call in get_tool_calls("search") where call.arguments.q contains "hi"', True),
     ],
-    ids=["names-only", "reads-malformed", "reads-sibling"],
+    ids=["names-only", "reads-freeform", "reads-sibling"],
 )
-def test_malformed_tool_arguments_invalidate_every_rule_path(condition: str) -> None:
+def test_freeform_tool_arguments_do_not_invalidate_other_reads(
+    condition: str, matched: bool
+) -> None:
     result = _scanner(f'rule "R"\ncondition: {condition}\n').scan_data(_TWO_CALLS)
-
-    assert (result.rule_matches, result.completion_state) == ([], "invalid")
-    assert "malformed JSON" in result.validation_error
+    assert (result.rule_matches, result.completion_state) == (["R"] if matched else [], "complete")
+    assert result.validation_error is None
 
 
 @pytest.mark.parametrize(
@@ -535,7 +526,7 @@ def test_a_tool_result_exposes_its_call_id_as_id(call_id, matched) -> None:
     assert (result.rule_matches, result.is_complete) == ((["R"] if matched else []), True)
 
 
-@pytest.mark.parametrize(("depth", "outcome"), [(2, ([], "invalid")), (10, (["R"], "complete"))])
+@pytest.mark.parametrize(("depth", "outcome"), [(2, ([], "incomplete")), (10, (["R"], "complete"))])
 def test_reading_tool_arguments_deeper_than_the_nesting_limit_fails_closed(depth, outcome) -> None:
     rule = 'rule "R"\ncondition: any call in tool_calls where call.arguments.a.b.c.d == 1\n'
     deep = {
@@ -616,5 +607,17 @@ def test_unreadable_offered_tools_only_fail_the_rule_that_reads_them(tools):
     unused = _scanner().scan_data(data)
     assert unused.is_complete and unused.rule_matches == ["R"]
     read = _scanner('rule "R" condition: has_tool("read_file")').scan_data(data)
+    assert read.completion_state == "incomplete" and read.validation_error is None
+    assert read.failures[0].category.value == "invalid_input"
+
+
+@pytest.mark.parametrize("value", [{**_call(), "type": "custom"}, _call(name="")])
+def test_unreadable_calls_preserve_unused_verdicts_and_fail_name_reads(value):
+    data = {"messages": [{"role": "assistant", "tool_calls": [value]}]}
+    unused = _scanner().scan_data(data)
+    assert unused.is_complete and unused.rule_matches == ["R"]
+    read = _scanner(
+        'rule "R" condition: any c in tool_calls where c.name == "read_file"'
+    ).scan_data(data)
     assert read.completion_state == "incomplete" and read.validation_error is None
     assert read.failures[0].category.value == "invalid_input"

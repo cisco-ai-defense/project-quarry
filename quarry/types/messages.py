@@ -18,16 +18,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
 import sys
-from bisect import bisect_left
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from inspect import getattr_static
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Self, overload
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Self, cast, overload
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
@@ -40,9 +40,18 @@ from quarry.language.metadata import (
     dsl_function,
     dsl_surface,
 )
-from quarry.types.exceptions import ConversationValidationError, EvaluationError
+from quarry.types.exceptions import ConversationValidationError, EvaluationError, InvalidInputError
 from quarry.types.json_source import JSONSource
 from quarry.types.results import InputText, Span
+from quarry.types.transforms import (
+    ContentSourcePart,
+    ContentSourceRange,
+    ProvenanceSegment,
+    slice_provenance,
+    source_mapping_for,
+    source_part_mapping_for,
+    source_ranges_for,
+)
 
 if TYPE_CHECKING:
     from quarry.types.origins import Origin
@@ -82,6 +91,56 @@ def messages_digest(digests: Iterable[bytes]) -> bytes:
     from quarry.cache.keys import combine_digests
 
     return combine_digests("messages", digests)
+
+
+def _checked_rewrite_json(value: object, maximum_depth: int) -> None:
+    """Bound adapter-owned JSON before equality, copying or message construction."""
+
+    stack = [(value, 0, False)]
+    active: set[int] = set()
+    nodes = characters = 0
+    while stack:
+        item, depth, leaving = stack.pop()
+        if leaving:
+            active.remove(id(item))
+            continue
+        nodes += 1
+        if nodes % 256 == 0:
+            _raise_if_combine_expired()
+        if nodes > 100_000 or depth > maximum_depth:
+            raise ValueError("message rewrite exceeds JSON graph limits")
+        if type(item) is str:
+            characters += len(item)
+            if characters > 2_000_000:
+                raise ValueError("message rewrite exceeds its text limit")
+        elif type(item) is int:
+            if item.bit_length() > 64:
+                raise ValueError("message rewrite integer exceeds JSON wire bounds")
+        elif item is None or type(item) is bool:
+            continue
+        elif type(item) is float:
+            if not math.isfinite(item):
+                raise ValueError("message rewrite numbers must be finite")
+        elif type(item) in {dict, list}:
+            if id(item) in active:
+                raise ValueError("message rewrite contains a JSON cycle")
+            container = cast(dict | list, item)
+            if len(container) + len(stack) + nodes > 100_000:
+                raise ValueError("message rewrite exceeds JSON graph limits")
+            active.add(id(item))
+            stack.append((item, depth, True))
+            if type(item) is dict:
+                if 2 * len(container) + len(stack) + nodes > 100_000:
+                    raise ValueError("message rewrite exceeds JSON graph limits")
+                for key, child in cast(dict, item).items():
+                    if type(key) is not str:
+                        raise ValueError("rewritten message keys must be strings")
+                    stack.append((key, depth + 1, False))
+                    stack.append((child, depth + 1, False))
+            else:
+                stack.extend((child, depth + 1, False) for child in cast(list, item))
+        else:
+            raise ValueError("rewritten messages must contain only JSON values")
 
 
 class _FrozenDict(Mapping[str, Any]):
@@ -178,7 +237,11 @@ def _validate_depth(value: Any, max_depth: int) -> None:
     """Reject a decoded JSON container whose nesting exceeds ``max_depth``."""
 
     stack: list[tuple[Any, int]] = [(value, 1)]
+    visits = 0
     while stack:
+        visits += 1
+        if visits % 256 == 0:
+            _raise_if_combine_expired()
         current, depth = stack.pop()
         if isinstance(current, Mapping):
             if depth > max_depth:
@@ -188,6 +251,54 @@ def _validate_depth(value: Any, max_depth: int) -> None:
             if depth > max_depth:
                 raise EvaluationError(f"Tool arguments exceed max_nesting_depth {max_depth}")
             stack.extend((child, depth + 1) for child in current)
+
+
+def load_tool_arguments(raw: str, max_depth: int, owner: str) -> Any:
+    """Decode JSON with finite numbers, exact integers and a bounded container depth.
+
+    JSON syntax errors remain JSONDecodeError so callers can treat freeform argument
+    text as having no named fields. Resource/numeric failures are rule-local input errors.
+    """
+
+    def invalid(reason: str) -> InvalidInputError:
+        return InvalidInputError(f"{owner}: {reason}", {"field": owner})
+
+    def number(text: str) -> float:
+        value = float(text)
+        if not math.isfinite(value):
+            raise invalid("arguments contain a non-finite number")
+        return value
+
+    def constant(_text: str) -> None:
+        raise invalid("arguments contain a non-finite number")
+
+    _raise_if_combine_expired()
+    try:
+        value = json.loads(
+            raw, parse_int=_parse_tool_integer, parse_float=number, parse_constant=constant
+        )
+    except _ToolIntegerLimitError as exc:
+        raise invalid(f"arguments exceed the JSON integer digit limit: {exc}") from None
+    except RecursionError:
+        raise invalid(f"arguments exceed max_nesting_depth {max_depth}") from None
+    _raise_if_combine_expired()
+    try:
+        _validate_depth(value, max_depth)
+    except EvaluationError as exc:
+        raise invalid(str(exc)) from None
+    _raise_if_combine_expired()
+    return value
+
+
+def decode_tool_arguments(raw: str, max_depth: int, owner: str) -> _FrozenDict:
+    """Return named JSON arguments; freeform text and other JSON shapes name none."""
+
+    try:
+        value = load_tool_arguments(raw, max_depth, owner)
+    except json.JSONDecodeError:
+        _raise_if_combine_expired()
+        value = {}
+    return _freeze_json(value if isinstance(value, dict) else {})
 
 
 class OpenAIObject(BaseModel):
@@ -359,6 +470,10 @@ class Message(OpenAIObject):
     _digest_cache: bytes | None = PrivateAttr(default=None)
     _message_index: int = PrivateAttr(default=-1)
     _segment: tuple[int, int] | None = PrivateAttr(default=None)
+    _provenance: tuple[ProvenanceSegment, ...] | None = PrivateAttr(default=None)
+    _synthetic_identity: object | None = PrivateAttr(default=None)
+    _rewrite_source: Message | None = PrivateAttr(default=None)
+    _rewrite_content_changed: bool = PrivateAttr(default=False)
 
     @property
     def digest(self) -> bytes:
@@ -446,19 +561,163 @@ class Message(OpenAIObject):
         into ranges carries them once.
         """
 
-        if not isinstance(self.source_content, str):
-            raise ValueError("only a message with string content can be divided")
-        if not 0 <= start < end <= len(self.source_content):
+        if not self._can_split_text():
+            raise ValueError("only a message with text-only content can be divided")
+        text = self.content
+        if not 0 <= start < end <= len(text):
             raise ValueError("message segment is outside the message content")
-        update: dict[str, Any] = {"source_content": self.source_content[start:end]}
-        if end < len(self.source_content) and isinstance(self, AssistantMessage):
-            update |= {"tool_calls": (), "refusal": None}
+        return self._copy_text_range(
+            start, end, text, slice_provenance(self._content_provenance(), start, end)
+        )
+
+    def _copy_text_range(
+        self, start: int, end: int, text: str, provenance: tuple[ProvenanceSegment, ...]
+    ) -> Self:
+        """Copy a range whose text and sliced map were checked by its range source."""
+
+        update: dict[str, Any] = {"source_content": text[start:end]}
+        if end < len(text) and isinstance(self, AssistantMessage):
+            if self.tool_calls:
+                update["tool_calls"] = ()
+            if self.refusal is not None:
+                update["refusal"] = None
         segment = self.model_copy(update=update)
         object.__setattr__(segment, "_content_cache", None)
         object.__setattr__(segment, "_content_parts_cache", None)
         object.__setattr__(segment, "_digest_cache", None)
         object.__setattr__(segment, "_segment", (start, end))
+        object.__setattr__(segment, "_provenance", provenance)
+        if not isinstance(self.source_content, str):
+            object.__setattr__(segment, "_rewrite_content_changed", True)
         return segment
+
+    def _can_split_text(self) -> bool:
+        source = self.source_content
+        return (
+            isinstance(source, str)
+            or isinstance(source, tuple)
+            and bool(source)
+            and all(isinstance(part, Mapping) and part.get("type") == "text" for part in source)
+        )
+
+    def _content_provenance(self) -> tuple[ProvenanceSegment, ...]:
+        """Return this text's map to the root message's original content parts."""
+
+        if self._provenance is not None:
+            return self._provenance
+        return tuple(segment for segment in self._provenance_steps() if segment is not None)
+
+    def _provenance_steps(self) -> Iterator[ProvenanceSegment | None]:
+        """Visit raw parts or an existing map without an uninterruptible projection."""
+
+        if self._provenance is not None:
+            yield from self._provenance
+            return
+        source = self.source_content
+        if isinstance(source, str):
+            if not source:
+                return
+            base = self._segment[0] if self._segment is not None else 0
+            original = ContentSourceRange(
+                self.message_index,
+                None,
+                base,
+                base + len(source),
+                base,
+                base + len(source),
+            )
+            yield ProvenanceSegment(0, len(source), (original,))
+            return
+        if not isinstance(source, tuple):
+            return
+        output = 0
+        for part_index, part in enumerate(source):
+            if part_index % 256 == 0:
+                _raise_if_combine_expired()
+            if not isinstance(part, Mapping) or part.get("type") != "text":
+                yield None
+                continue
+            text = part.get("text", "")
+            if not isinstance(text, str) or not text:
+                yield None
+                continue
+            original = ContentSourceRange(
+                self.message_index,
+                part_index,
+                0,
+                len(text),
+                output,
+                output + len(text),
+            )
+            yield ProvenanceSegment(output, output + len(text), (original,))
+            output += len(text)
+
+    def _source_ranges(self, start: int, end: int) -> tuple[ContentSourceRange, ...]:
+        """Map one non-empty range of this text to its original content parts."""
+
+        return source_ranges_for(
+            self._content_provenance(),
+            start,
+            end,
+            require_mappable=True,
+        )
+
+    def _with_transformed_content(
+        self,
+        replacements: Mapping[int | None, str],
+        provenance: tuple[ProvenanceSegment, ...],
+        *,
+        replace_media: bool = False,
+    ) -> Self:
+        """Return an immutable content variant retaining role, index, and tool links."""
+
+        source = self.source_content
+        if isinstance(source, str):
+            updated_source = replacements.get(None, source)
+        elif isinstance(source, tuple):
+            parts = []
+            for part_index, part in enumerate(source):
+                if (
+                    isinstance(part, Mapping)
+                    and (part.get("type") == "text" or replace_media)
+                    and part_index in replacements
+                ):
+                    updated = (
+                        {**dict(part), "text": replacements[part_index]}
+                        if part.get("type") == "text"
+                        else {"type": "text", "text": replacements[part_index]}
+                    )
+                    parts.append(updated)
+                else:
+                    parts.append(part)
+            updated_source = _freeze_json(parts)
+        else:
+            updated_source = source
+        transformed = self.model_copy(update={"source_content": updated_source})
+        object.__setattr__(transformed, "_content_cache", None)
+        object.__setattr__(transformed, "_content_parts_cache", None)
+        object.__setattr__(transformed, "_digest_cache", None)
+        object.__setattr__(transformed, "_message_index", self.message_index)
+        object.__setattr__(transformed, "_segment", None)
+        object.__setattr__(transformed, "_provenance", provenance)
+        return transformed
+
+    def _readable_for_rewrite(self) -> bool:
+        """Whether a whole-message adapter may inspect this message's wire value."""
+
+        return not isinstance(self, AssistantMessage) or all(
+            call._readable_for_rewrite() for call in self.tool_calls
+        )
+
+    def _require_model_readable(self) -> None:
+        """Check call values without interpreting their opaque argument strings."""
+
+        if isinstance(self, AssistantMessage):
+            for index, call in enumerate(self.tool_calls):
+                if index % 256 == 0:
+                    _raise_if_combine_expired()
+                if isinstance(call, UnreadableToolCall):
+                    raise InvalidInputError(call.fault)
 
     def contains(self, text: str, case_sensitive: bool = False) -> bool:
         """Return whether flattened text contains ``text``."""
@@ -512,7 +771,7 @@ class ToolCall(OpenAIObject):
     )
     DSL_FIELD_METADATA: ClassVar[tuple[SurfaceFieldMetadata, ...]] = (
         SurfaceFieldMetadata("id", "string", "Provider-assigned tool-call ID."),
-        SurfaceFieldMetadata("type", "string", "Tool-call type; currently `function`."),
+        SurfaceFieldMetadata("type", "string", "Raw call type; unreadable calls fail field reads."),
         SurfaceFieldMetadata("name", "string", "Exact called function name."),
         SurfaceFieldMetadata("raw_arguments", "string", "Original JSON argument text."),
         SurfaceFieldMetadata(
@@ -541,7 +800,18 @@ class ToolCall(OpenAIObject):
 
     _arguments_cache: _FrozenDict | None = PrivateAttr(default=None)
     _argument_source: tuple[JSONSource, dict[str, str]] | None = PrivateAttr(default=None)
+    _arguments_error: str | None = PrivateAttr(default=None)
+
+    def guard_read(self, field: str) -> None:
+        """Hook for rule field access; structurally exact regular calls are readable."""
+
+    def _readable_for_rewrite(self) -> bool:
+        """Whether a containing message may be handed to a whole-message adapter."""
+
+        return True
+
     _message_index: int = PrivateAttr(default=-1)
+    _call_index: int = PrivateAttr(default=-1)
     _max_nesting_depth: int = PrivateAttr(default=100)
     _response: ToolMessage | None = PrivateAttr(default=None)
 
@@ -604,30 +874,19 @@ class ToolCall(OpenAIObject):
 
         JSON integers retain exact Python ``int`` values up to the interpreter's
         active decimal-digit limit; larger integers report that limit explicitly.
+        Freeform text and non-object JSON have no named arguments. Numeric and depth
+        limit failures affect the rule reading this property.
         """
 
+        owner = f"messages[{self.message_index}].tool_calls[{self._call_index}].function.arguments"
+        if self._arguments_error is not None:
+            raise InvalidInputError(self._arguments_error, {"field": owner})
         if self._arguments_cache is None:
             try:
-                parsed = json.loads(self.raw_arguments, parse_int=_parse_tool_integer)
-            except _ToolIntegerLimitError as exc:
-                raise EvaluationError(
-                    f"Tool call '{self.id}' arguments exceed the JSON integer digit limit: {exc}"
-                ) from exc
-            except (json.JSONDecodeError, ValueError, RecursionError) as exc:
-                raise EvaluationError(
-                    f"Tool call '{self.id}' has malformed JSON arguments: {exc}"
-                ) from exc
-            if not isinstance(parsed, dict):
-                raise EvaluationError(
-                    f"Tool call '{self.id}' arguments must decode to a JSON object"
-                )
-            _validate_depth(parsed, self._max_nesting_depth)
-            try:
-                frozen = _freeze_json(parsed)
-            except ValueError as exc:
-                raise EvaluationError(
-                    f"Tool call '{self.id}' arguments contain invalid JSON data: {exc}"
-                ) from exc
+                frozen = decode_tool_arguments(self.raw_arguments, self._max_nesting_depth, owner)
+            except InvalidInputError as exc:
+                object.__setattr__(self, "_arguments_error", exc.message)
+                raise
             object.__setattr__(self, "_arguments_cache", frozen)
         return _project_json(self._arguments_cache)
 
@@ -663,6 +922,7 @@ class ToolCall(OpenAIObject):
 
         object.__setattr__(self, "_arguments_cache", None)
         object.__setattr__(self, "_argument_source", None)
+        object.__setattr__(self, "_arguments_error", None)
 
     @property
     def message_index(self) -> int:
@@ -675,6 +935,65 @@ class ToolCall(OpenAIObject):
         """Return the canonical tool-result message linked to this call."""
 
         return self._response
+
+
+def call_fault(raw_call: Mapping[str, Any]) -> str | None:
+    """Classify an otherwise structurally valid call without interpreting its arguments."""
+
+    if raw_call.get("type") != "function":
+        return "unsupported tool-call type"
+    function = raw_call.get("function")
+    if isinstance(function, Mapping) and not function.get("name"):
+        return "tool call has no readable function name"
+    return None
+
+
+class UnreadableToolCall(ToolCall):
+    """A preserved call whose rule fields are unreadable, except its transcript position."""
+
+    type: str  # ty: ignore[invalid-attribute-override]
+    _fault: str = PrivateAttr(default="unreadable tool call")
+
+    @property
+    def fault(self) -> str:
+        return f"messages[{self.message_index}].tool_calls[{self._call_index}]: {self._fault}"
+
+    def guard_read(self, field: str) -> None:
+        if field != "message_index":
+            raise InvalidInputError(self.fault)
+
+    def _readable_for_rewrite(self) -> bool:
+        return False
+
+    @property
+    def name(self) -> str:
+        raise InvalidInputError(self.fault)
+
+    @property
+    def raw_arguments(self) -> str:
+        raise InvalidInputError(self.fault)
+
+    @property
+    def arguments(self) -> dict[str, Any]:
+        raise InvalidInputError(self.fault)
+
+    @property
+    def response(self) -> ToolMessage | None:
+        raise InvalidInputError(self.fault)
+
+    def texts(self) -> tuple[tuple[str, str], ...]:
+        raise InvalidInputError(self.fault)
+
+    def argument_texts(self, field: str) -> list[tuple[str, str]]:
+        raise InvalidInputError(self.fault)
+
+    def argument_text(self, field: str) -> str | None:
+        raise InvalidInputError(self.fault)
+
+    def place_texts(self) -> tuple[tuple[str, str], ...]:
+        """Return opaque position text for evidence, without a semantic argument read."""
+
+        return (("raw_arguments", self.function.arguments),)
 
 
 class AssistantMessage(Message):
@@ -705,7 +1024,7 @@ class ToolMessage(Message):
     """Canonical tool-result message linked to the call it answers."""
 
     role: Literal["tool"]  # ty: ignore[invalid-mutable-override]
-    source_content: str = Field(alias="content")
+    source_content: str | tuple[Any, ...] = Field(alias="content")
     tool_call_id: str
     DSL_FIELDS: ClassVar[frozenset[str]] = Message.DSL_FIELDS | {
         "tool_call_id",
@@ -753,9 +1072,9 @@ class ToolMessage(Message):
 
     @property
     def result(self) -> str:
-        """Compatibility alias for tool-result content."""
+        """Compatibility alias for flattened tool-result text."""
 
-        return self.source_content
+        return self.content
 
 
 class ToolFunction(OpenAIObject):
@@ -834,6 +1153,412 @@ def tools_fault(tools: Sequence[Tool]) -> str | None:
 
 MessageType = SystemMessage | DeveloperMessage | UserMessage | AssistantMessage | ToolMessage
 ToolCallTypeRegistry = Mapping[tuple[str, str], type[ToolCall]]
+_MAX_COMBINED_MESSAGE_PARTS = 256
+_MAX_COMBINED_MESSAGES = 10_000
+_MAX_COMBINED_TOOL_IDENTITIES = 65_536
+_MAX_COMBINED_WORK = 1_000_000
+_MAX_SYNTHETIC_MESSAGES = 256
+_MAX_SYNTHETIC_TEXT_CHARACTERS = 1_000_000
+_MAX_SYNTHETIC_TEXT_BYTES = 4_000_000
+_COMBINE_CHECK_INTERVAL = 256
+_COMBINE_CANCELLATION_CHECK_INTERVAL = 16
+
+
+def _validate_synthetic_text(value: str) -> int:
+    """Validate one constructed text value without allocating an encoded copy."""
+
+    if len(value) > _MAX_SYNTHETIC_TEXT_CHARACTERS:
+        raise ValueError(
+            f"constructed message text exceeds {_MAX_SYNTHETIC_TEXT_CHARACTERS} characters"
+        )
+    encoded = 0
+    for index, character in enumerate(value):
+        if index and index % 4_096 == 0:
+            _raise_if_combine_expired()
+        codepoint = ord(character)
+        if 0xD800 <= codepoint <= 0xDFFF:
+            raise ValueError("constructed message text must contain valid Unicode")
+        encoded += (
+            1 if codepoint <= 0x7F else 2 if codepoint <= 0x7FF else 3 if codepoint <= 0xFFFF else 4
+        )
+        if encoded > _MAX_SYNTHETIC_TEXT_BYTES:
+            raise ValueError(
+                f"constructed message text exceeds {_MAX_SYNTHETIC_TEXT_BYTES} UTF-8 bytes"
+            )
+    return encoded
+
+
+@dataclass(slots=True)
+class _CombineMetrics:
+    """Deterministic counters for bounded message-combination regressions."""
+
+    selection_visits: int = 0
+    canonical_message_visits: int = 0
+    canonical_call_visits: int = 0
+    canonical_response_visits: int = 0
+    canonical_link_checks: int = 0
+    selected_message_visits: int = 0
+    selected_call_visits: int = 0
+    selected_response_visits: int = 0
+    canonical_lookups: int = 0
+    variant_projection_visits: int = 0
+    variant_field_visits: int = 0
+    variant_character_visits: int = 0
+    variant_cache_hits: int = 0
+    provenance_visits: int = 0
+    segment_visits: int = 0
+    call_clone_visits: int = 0
+    response_clone_visits: int = 0
+    relink_visits: int = 0
+    assembly_visits: int = 0
+    message_clone_visits: int = 0
+    checkpoints: int = 0
+    work_units: int = 0
+
+
+class _CombineMeter:
+    """Saturate combination work and request checkpoints before allocations."""
+
+    __slots__ = ("_metrics", "_pending", "_work")
+
+    def __init__(self, metrics: _CombineMetrics) -> None:
+        self._metrics = metrics
+        self._pending = 0
+        self._work = 0
+
+    def record(self, field: str, amount: int = 1) -> bool:
+        charged = min(amount, max(0, _MAX_COMBINED_WORK + 1 - self._work))
+        setattr(self._metrics, field, getattr(self._metrics, field) + charged)
+        self._metrics.work_units += charged
+        self._work += charged
+        self._pending += charged
+        if self._work > _MAX_COMBINED_WORK:
+            raise ValueError(
+                f"combined message selection exceeds {_MAX_COMBINED_WORK} relinking work units"
+            )
+        return self._pending >= _COMBINE_CHECK_INTERVAL
+
+    def checkpoint(self, *, finish: bool = False) -> bool:
+        if self._pending >= _COMBINE_CHECK_INTERVAL:
+            self._pending -= _COMBINE_CHECK_INTERVAL
+        elif finish and self._pending:
+            self._pending = 0
+        else:
+            return False
+        self._metrics.checkpoints += 1
+        return True
+
+
+@dataclass(slots=True)
+class _CanonicalToolUnit:
+    """One unambiguous canonical call and its optional canonical response."""
+
+    call_ordinal: int
+    call: ToolCall
+    response_ordinal: int | None = None
+    response: ToolMessage | None = None
+
+
+def _require_tool_identity(value: object, owner: str) -> str:
+    """Return one stable non-empty tool ID or reject a corrupted variant."""
+
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{owner} must have a non-empty string tool identity")
+    return value
+
+
+def _same_tool_call_identity(left: ToolCall, right: ToolCall) -> bool:
+    """Compare stable tool-call wire identity without allocating a wire projection."""
+
+    return (
+        type(left) is type(right)
+        and left.id == right.id
+        and left.type == right.type
+        and left.function.name == right.function.name
+        and left.function.arguments == right.function.arguments
+    )
+
+
+def _synthetic_key(message: Message) -> tuple[str, object] | None:
+    """Return one private identity key without exposing it through wire content."""
+
+    identity = message._synthetic_identity
+    if identity is None:
+        return None
+    if isinstance(identity, tuple) and identity and all(type(part) is int for part in identity):
+        return "expression", identity
+    return "instance", id(identity)
+
+
+def _charge_combine_steps(
+    meter: _CombineMeter,
+    field: str,
+    amount: int = 1,
+) -> Generator[None, None, None]:
+    """Charge work and yield every pending checkpoint before the caller allocates."""
+
+    meter.record(field, amount)
+    while meter.checkpoint():
+        yield
+
+
+def _variant_value_steps(
+    value: object,
+    meter: _CombineMeter,
+    active: set[int],
+) -> Generator[None, None, object]:
+    """Build one exact immutable value representation with fully charged traversal."""
+
+    yield from _charge_combine_steps(meter, "variant_projection_visits")
+    if value is None:
+        return (0, None)
+    if type(value) is bool:
+        return (1, value)
+    if type(value) is int:
+        return (2, value)
+    if type(value) is float:
+        return (3, value)
+    if isinstance(value, str):
+        yield from _charge_combine_steps(
+            meter,
+            "variant_character_visits",
+            len(value),
+        )
+        return (4, value)
+    if isinstance(value, type):
+        return (5, value)
+
+    identity = id(value)
+    if identity in active:
+        raise ValueError("combined content variant contains a structural cycle")
+    active.add(identity)
+    try:
+        if isinstance(value, tuple | list):
+            children = []
+            for child in value:
+                yield from _charge_combine_steps(meter, "variant_projection_visits")
+                children.append((yield from _variant_value_steps(child, meter, active)))
+            return (6, tuple(children))
+        if isinstance(value, Mapping):
+            fields = []
+            for key, child in value.items():
+                yield from _charge_combine_steps(meter, "variant_projection_visits")
+                key_representation = yield from _variant_value_steps(key, meter, active)
+                child_representation = yield from _variant_value_steps(child, meter, active)
+                fields.append((key_representation, child_representation))
+            return (7, tuple(fields))
+        if isinstance(value, ContentSourceRange):
+            fields = []
+            for attribute in (
+                "message_index",
+                "part_index",
+                "start",
+                "end",
+                "message_start",
+                "message_end",
+            ):
+                yield from _charge_combine_steps(meter, "variant_projection_visits")
+                child = getattr(value, attribute)
+                fields.append((yield from _variant_value_steps(child, meter, active)))
+            return (8, tuple(fields))
+        if isinstance(value, ContentSourcePart):
+            yield from _charge_combine_steps(meter, "variant_projection_visits", 2)
+            return (11, value.message_index, value.part_index)
+        if isinstance(value, ProvenanceSegment):
+            fields = []
+            for attribute in ("start", "end", "sources", "kind"):
+                yield from _charge_combine_steps(meter, "variant_projection_visits")
+                child = getattr(value, attribute)
+                fields.append((yield from _variant_value_steps(child, meter, active)))
+            if value.parts:
+                yield from _charge_combine_steps(meter, "variant_projection_visits")
+                fields.append((yield from _variant_value_steps(value.parts, meter, active)))
+            return (9, tuple(fields))
+    finally:
+        active.remove(identity)
+    raise ValueError(f"combined content variant contains unsupported {type(value).__name__} data")
+
+
+def _tool_call_variant_steps(
+    call: ToolCall,
+    meter: _CombineMeter,
+    active: set[int],
+) -> Generator[None, None, object]:
+    """Represent one call's exact stable fields and link identity without recursion."""
+
+    fields = []
+    for value in (type(call),):
+        yield from _charge_combine_steps(meter, "variant_projection_visits")
+        fields.append((yield from _variant_value_steps(value, meter, active)))
+    for attribute in ("id", "type", "message_index"):
+        yield from _charge_combine_steps(meter, "variant_projection_visits")
+        value = getattr(call, attribute)
+        fields.append((yield from _variant_value_steps(value, meter, active)))
+    yield from _charge_combine_steps(meter, "variant_projection_visits")
+    function = call.function
+    for attribute in (
+        "name",
+        "arguments",
+    ):
+        yield from _charge_combine_steps(meter, "variant_projection_visits")
+        value = getattr(function, attribute)
+        fields.append((yield from _variant_value_steps(value, meter, active)))
+    yield from _charge_combine_steps(meter, "variant_projection_visits")
+    response = call._response
+    if response is None:
+        response_identity = None
+    else:
+        response_fields = []
+        for attribute in ("message_index", "tool_call_id"):
+            yield from _charge_combine_steps(meter, "variant_projection_visits")
+            response_fields.append(getattr(response, attribute))
+        response_identity = tuple(response_fields)
+    fields.append((yield from _variant_value_steps(response_identity, meter, active)))
+    return (10, tuple(fields))
+
+
+def _message_variant_steps(
+    message: Message,
+    meter: _CombineMeter,
+    *,
+    message_index: int | None = None,
+) -> Generator[None, None, object]:
+    """Represent a variant, optionally normalizing its synthetic root-local index."""
+
+    active: set[int] = set()
+    fields = []
+    yield from _charge_combine_steps(meter, "variant_projection_visits")
+    fields.append((yield from _variant_value_steps(type(message), meter, active)))
+    for attribute in (
+        "role",
+        "message_index",
+        "source_content",
+        "_segment",
+        "_provenance",
+    ):
+        yield from _charge_combine_steps(meter, "variant_projection_visits")
+        value = (
+            message_index
+            if attribute == "message_index" and message_index is not None
+            else getattr(message, attribute)
+        )
+        fields.append((yield from _variant_value_steps(value, meter, active)))
+    if message._rewrite_content_changed:
+        yield from _charge_combine_steps(meter, "variant_projection_visits")
+        fields.append(("rewritten_content", True))
+    yield from _charge_combine_steps(meter, "variant_projection_visits")
+    fields.append(
+        (
+            yield from _variant_value_steps(
+                _synthetic_key(message),
+                meter,
+                active,
+            )
+        )
+    )
+    if isinstance(message, AssistantMessage):
+        yield from _charge_combine_steps(meter, "variant_projection_visits")
+        fields.append((yield from _variant_value_steps(message.refusal, meter, active)))
+        calls = []
+        yield from _charge_combine_steps(meter, "variant_projection_visits")
+        tool_calls = message.tool_calls
+        for call in tool_calls:
+            yield from _charge_combine_steps(meter, "variant_projection_visits")
+            calls.append((yield from _tool_call_variant_steps(call, meter, active)))
+        fields.append((11, tuple(calls)))
+    elif isinstance(message, ToolMessage):
+        yield from _charge_combine_steps(meter, "variant_projection_visits")
+        fields.append((yield from _variant_value_steps(message.tool_call_id, meter, active)))
+        yield from _charge_combine_steps(meter, "variant_projection_visits")
+        call = message._call
+        if call is None:
+            call_identity = None
+        else:
+            call_fields = []
+            for attribute in ("message_index", "id"):
+                yield from _charge_combine_steps(meter, "variant_projection_visits")
+                call_fields.append(getattr(call, attribute))
+            call_identity = tuple(call_fields)
+        fields.append((yield from _variant_value_steps(call_identity, meter, active)))
+    return (12, tuple(fields))
+
+
+def _variant_representations_equal_steps(
+    left: object,
+    right: object,
+    meter: _CombineMeter,
+) -> Generator[None, None, bool]:
+    """Compare exact representations while charging every node, edge, and character."""
+
+    stack = [(left, right)]
+    while stack:
+        yield from _charge_combine_steps(meter, "variant_field_visits")
+        left_value, right_value = stack.pop()
+        if left_value is right_value:
+            continue
+        if type(left_value) is not type(right_value):
+            return False
+        if isinstance(left_value, tuple):
+            right_tuple = cast(tuple[Any, ...], right_value)
+            if len(left_value) != len(right_tuple):
+                return False
+            for left_child, right_child in zip(left_value, right_tuple, strict=True):
+                yield from _charge_combine_steps(meter, "variant_field_visits")
+                stack.append((left_child, right_child))
+            continue
+        if isinstance(left_value, str):
+            right_text = cast(str, right_value)
+            yield from _charge_combine_steps(
+                meter,
+                "variant_character_visits",
+                max(len(left_value), len(right_text)),
+            )
+        if left_value != right_value:
+            return False
+    return True
+
+
+def _memoized_message_variant_steps(
+    message: Message,
+    meter: _CombineMeter,
+    cache: dict[int, tuple[Message, object]],
+) -> Generator[None, None, object]:
+    """Return one identity-memoized exact representation."""
+
+    identity = id(message)
+    existing = cache.get(identity)
+    if existing is not None and existing[0] is message:
+        yield from _charge_combine_steps(meter, "variant_cache_hits")
+        return existing[1]
+    representation = yield from _message_variant_steps(message, meter)
+    cache[identity] = (message, representation)
+    return representation
+
+
+def _raise_if_combine_expired() -> None:
+    """Check the task-local deadline without introducing a foundational import cycle."""
+
+    from quarry.safety.timer import raise_if_evaluation_expired
+
+    raise_if_evaluation_expired()
+
+
+async def _yield_combine_cancellation() -> None:
+    """Give cancellation a bounded opportunity to interrupt async relinking."""
+
+    await asyncio.sleep(0)
+
+
+def _same_message_variant(left: Message, right: Message) -> bool:
+    """Return whether two independently built views have identical text provenance."""
+
+    return left is right or (
+        left.to_openai_dict() == right.to_openai_dict()
+        and left._segment == right._segment
+        and left._provenance == right._provenance
+        and left._rewrite_content_changed == right._rewrite_content_changed
+        and _synthetic_key(left) == _synthetic_key(right)
+    )
 
 
 @dsl_surface(
@@ -865,15 +1590,20 @@ class Messages(Sequence[MessageType]):
 
     __slots__ = (
         "_root",
+        "_source_root",
         "_items",
         "_ordinals",
+        "_ordinal_set",
         "_max_nesting_depth",
         "_all_calls",
+        "_unreadable_calls",
+        "_unreadable_responses",
         "_ordinals_by_role",
         "_calls_by_name",
         "_responses_by_name",
         "_tool_call_types",
         "_segments",
+        "_position_variants",
         "_chunk",
         "_origins",
         "_positions",
@@ -884,16 +1614,22 @@ class Messages(Sequence[MessageType]):
         """Create an empty construction base."""
 
         self._root = self
+        self._source_root: Messages | None = None
         self._items: tuple[MessageType, ...] = ()
         self._ordinals: tuple[int, ...] = ()
+        self._ordinal_set: frozenset[int] = frozenset()
         self._max_nesting_depth = 100
         self._all_calls: tuple[ToolCall, ...] = ()
+        self._unreadable_calls: tuple[UnreadableToolCall, ...] = ()
+        self._unreadable_responses: tuple[ToolMessage, ...] = ()
         self._ordinals_by_role: Mapping[str, tuple[int, ...]] = MappingProxyType({})
         self._calls_by_name: Mapping[str, tuple[ToolCall, ...]] = MappingProxyType({})
         self._responses_by_name: Mapping[str, tuple[ToolMessage, ...]] = MappingProxyType({})
         self._tool_call_types: ToolCallTypeRegistry = MappingProxyType({})
         # Root ordinal -> the segment of that message this view holds instead of the whole.
         self._segments: Mapping[int, MessageType] = MappingProxyType({})
+        # Local selection position -> a variant differing from the ordinal's first one.
+        self._position_variants: Mapping[int, MessageType] = MappingProxyType({})
         # Whether this view is a ``split`` chunk (see ``_select_ranges``).
         self._chunk = False
         self._origins: tuple[Origin | None, ...] = ()
@@ -952,10 +1688,16 @@ class Messages(Sequence[MessageType]):
                 calls: list[ToolCall] = []
                 for raw_call in raw_message.get("tool_calls", []):
                     function = raw_call["function"]
-                    call_class = registry.get(
-                        (str(raw_call["type"]), str(function["name"])), ToolCall
+                    fault = call_fault(raw_call)
+                    call_class = (
+                        UnreadableToolCall
+                        if fault is not None
+                        else registry.get((str(raw_call["type"]), str(function["name"])), ToolCall)
                     )
-                    calls.append(call_class.model_validate(raw_call, strict=True))
+                    call = call_class.model_validate(raw_call, strict=True)
+                    if fault is not None:
+                        object.__setattr__(call, "_fault", fault)
+                    calls.append(call)
                 if "tool_calls" in raw_message:
                     payload["tool_calls"] = tuple(calls)
                 message_class: type[MessageType] = AssistantMessage
@@ -973,9 +1715,11 @@ class Messages(Sequence[MessageType]):
         root = cls()
         object.__setattr__(root, "_items", tuple(items))
         object.__setattr__(root, "_ordinals", tuple(range(len(items))))
+        object.__setattr__(root, "_ordinal_set", frozenset(root._ordinals))
         object.__setattr__(root, "_max_nesting_depth", max_nesting_depth)
         object.__setattr__(root, "_tool_call_types", MappingProxyType(registry))
         object.__setattr__(root, "_origins", (None,) * len(items))
+        object.__setattr__(root, "_source_root", root)
         cls._build_indices(root, max_nesting_depth)
         return root
 
@@ -986,6 +1730,8 @@ class Messages(Sequence[MessageType]):
         tool_call_types: ToolCallTypeRegistry | None,
         max_nesting_depth: int,
         origins: tuple[Origin | None, ...] | None = None,
+        *,
+        source_root: Messages | None = None,
     ) -> Messages:
         """Build a root from EXISTING, already-validated ``Message`` objects, reusing them (and
         their cached ``ContentPart``s, ``ToolCall``s, and ``ToolMessage``s) BY IDENTITY.
@@ -1000,9 +1746,11 @@ class Messages(Sequence[MessageType]):
         root = cls()
         object.__setattr__(root, "_items", tuple(items))
         object.__setattr__(root, "_ordinals", tuple(range(len(items))))
+        object.__setattr__(root, "_ordinal_set", frozenset(root._ordinals))
         object.__setattr__(root, "_max_nesting_depth", max_nesting_depth)
         object.__setattr__(root, "_tool_call_types", MappingProxyType(registry))
-        object.__setattr__(root, "_origins", origins or (None,) * len(items))
+        object.__setattr__(root, "_origins", (None,) * len(items) if origins is None else origins)
+        object.__setattr__(root, "_source_root", source_root)
         cls._build_indices(root, max_nesting_depth)
         return root
 
@@ -1018,8 +1766,9 @@ class Messages(Sequence[MessageType]):
         response_by_id: dict[str, ToolMessage] = {}
         for message in root._items:
             if isinstance(message, AssistantMessage):
-                for call in message.tool_calls:
+                for call_index, call in enumerate(message.tool_calls):
                     object.__setattr__(call, "_message_index", message.message_index)
+                    object.__setattr__(call, "_call_index", call_index)
                     object.__setattr__(call, "_max_nesting_depth", max_nesting_depth)
                     call_by_id[call.id] = call
             elif isinstance(message, ToolMessage):
@@ -1034,15 +1783,25 @@ class Messages(Sequence[MessageType]):
         calls_by_name: dict[str, list[ToolCall]] = {}
         responses_by_name: dict[str, list[ToolMessage]] = {}
         all_calls: list[ToolCall] = []
+        unreadable_calls: list[UnreadableToolCall] = []
+        unreadable_responses: list[ToolMessage] = []
         for message in root._items:
             ordinals_by_role.setdefault(message.role, []).append(message.message_index)
             if isinstance(message, AssistantMessage):
                 for call in message.tool_calls:
                     all_calls.append(call)
-                    calls_by_name.setdefault(call.name, []).append(call)
+                    if isinstance(call, UnreadableToolCall):
+                        unreadable_calls.append(call)
+                    else:
+                        calls_by_name.setdefault(call.name, []).append(call)
             elif isinstance(message, ToolMessage):
-                responses_by_name.setdefault(message.name, []).append(message)
+                if isinstance(message._call, UnreadableToolCall):
+                    unreadable_responses.append(message)
+                else:
+                    responses_by_name.setdefault(message.name, []).append(message)
         object.__setattr__(root, "_all_calls", tuple(all_calls))
+        object.__setattr__(root, "_unreadable_calls", tuple(unreadable_calls))
+        object.__setattr__(root, "_unreadable_responses", tuple(unreadable_responses))
         object.__setattr__(
             root,
             "_ordinals_by_role",
@@ -1195,7 +1954,11 @@ class Messages(Sequence[MessageType]):
         return len(self._ordinals)
 
     def __iter__(self) -> Iterator[MessageType]:
-        return (self._message_at(index) for index in self._ordinals)
+        return (self._message_at_position(position) for position in range(len(self)))
+
+    def _message_at_position(self, position: int) -> MessageType:
+        variant = self._position_variants.get(position)
+        return self._message_at(self._ordinals[position]) if variant is None else variant
 
     def _message_at(self, ordinal: int) -> MessageType:
         segment = self._segments.get(ordinal)
@@ -1209,8 +1972,9 @@ class Messages(Sequence[MessageType]):
 
     def __getitem__(self, index: int | slice) -> MessageType | Messages:
         if isinstance(index, slice):
-            return self._select_ordinals(self._ordinals[index])
-        return self._message_at(self._ordinals[index])
+            return self._view_positions(range(len(self))[index])
+        position = range(len(self))[index]
+        return self._message_at_position(position)
 
     def __bool__(self) -> bool:
         return bool(self._ordinals)
@@ -1233,12 +1997,40 @@ class Messages(Sequence[MessageType]):
         if any(value < 0 or value >= len(self._root._items) for value in selected):
             raise IndexError("message ordinal is outside the root collection")
 
+        if self._position_variants:
+            by_ordinal: dict[int, list[int]] = {}
+            for position, ordinal in enumerate(self._ordinals):
+                by_ordinal.setdefault(ordinal, []).append(position)
+            if all(ordinal in by_ordinal for ordinal in selected):
+                return self._view_positions(
+                    position for ordinal in selected for position in by_ordinal[ordinal]
+                )
+
+        return self._view_ordinals(selected)
+
+    def _view_ordinals(self, ordinals: Iterable[int]) -> Messages:
+        """Return an ordered identity-preserving view over root message ordinals.
+
+        Unlike ``_select_ordinals``, this helper permits reordered and repeated ordinals.
+        It is used only after a public slice, selection, or bounded combination has already
+        established deterministic ordering.
+        """
+
+        selected = tuple(ordinals)
+        if any(isinstance(value, bool) or not isinstance(value, int) for value in selected):
+            raise TypeError("message ordinals must be integers")
+        if any(value < 0 or value >= len(self._root._items) for value in selected):
+            raise IndexError("message ordinal is outside the root collection")
         view = object.__new__(Messages)
         view._root = self._root
+        view._source_root = self._root._source_root
         view._items = self._root._items
         view._ordinals = selected
+        view._ordinal_set = frozenset(selected)
         view._max_nesting_depth = self._root._max_nesting_depth
         view._all_calls = self._root._all_calls
+        view._unreadable_calls = self._root._unreadable_calls
+        view._unreadable_responses = self._root._unreadable_responses
         view._ordinals_by_role = self._root._ordinals_by_role
         view._calls_by_name = self._root._calls_by_name
         view._responses_by_name = self._root._responses_by_name
@@ -1248,9 +2040,813 @@ class Messages(Sequence[MessageType]):
         view._segments = MappingProxyType(
             {ordinal: self._segments[ordinal] for ordinal in selected if ordinal in self._segments}
         )
+        view._position_variants = MappingProxyType({})
         view._chunk = False
         view._sealed = True
         return view
+
+    def _view_positions(self, positions: Iterable[int]) -> Messages:
+        """Select occurrences rather than resolving a repeated source index again."""
+
+        selected = tuple(positions)
+        view = self._view_ordinals(self._ordinals[position] for position in selected)
+        view._install_variants(tuple(self[position] for position in selected))
+        return view
+
+    def _install_variants(self, messages: Sequence[MessageType]) -> None:
+        """Install already validated occurrence variants on a newly constructed view."""
+
+        if len(messages) != len(self):
+            raise ValueError("message variants must cover every selected occurrence")
+        first: dict[int, MessageType] = {}
+        positions: dict[int, MessageType] = {}
+        for position, (ordinal, message) in enumerate(zip(self._ordinals, messages, strict=True)):
+            if message.message_index != ordinal:
+                raise ValueError("message variant does not match its source index")
+            previous = first.setdefault(ordinal, message)
+            if previous is not message:
+                positions[position] = message
+        object.__setattr__(
+            self,
+            "_segments",
+            MappingProxyType(
+                {
+                    ordinal: message
+                    for ordinal, message in first.items()
+                    if message is not self._root._items[ordinal]
+                }
+            ),
+        )
+        object.__setattr__(self, "_position_variants", MappingProxyType(positions))
+
+    def _with_overrides(self, overrides: Mapping[int, MessageType]) -> Messages:
+        """Apply one variant to every occurrence of each named source ordinal."""
+
+        if any(ordinal not in self._ordinal_set for ordinal in overrides):
+            raise ValueError("transformed message override is outside its source selection")
+        return self._with_position_overrides(
+            {
+                position: overrides[ordinal]
+                for position, ordinal in enumerate(self._ordinals)
+                if ordinal in overrides
+            }
+        )
+
+    def _with_position_overrides(self, overrides: Mapping[int, MessageType]) -> Messages:
+        """Apply content variants with the same graph validation as the async path."""
+
+        steps = self._override_steps(overrides)
+        count = 0
+        _raise_if_combine_expired()
+        while True:
+            try:
+                next(steps)
+            except StopIteration as finished:
+                _raise_if_combine_expired()
+                return finished.value
+            count += 1
+            if count % 256 == 0:
+                _raise_if_combine_expired()
+
+    def rewritten(self, wires: Sequence[Mapping[str, Any]]) -> Messages:
+        """Return text-preserving message variants, retaining original indexes and provenance.
+
+        A changed entry and its source must make no tool calls. Reordered and repeated
+        selections keep each occurrence, including independently rewritten variants.
+        """
+
+        steps = self._rewrite_steps(wires)
+        while True:
+            try:
+                next(steps)
+            except StopIteration as finished:
+                return self if not finished.value else self._with_position_overrides(finished.value)
+            _raise_if_combine_expired()
+
+    async def _rewritten_async(
+        self, wires: Sequence[Mapping[str, Any]], *, positions: tuple[int, ...] | None = None
+    ) -> Messages:
+        steps = self._rewrite_steps(wires, positions=positions)
+        count = 0
+        while True:
+            try:
+                next(steps)
+            except StopIteration as finished:
+                return (
+                    self
+                    if not finished.value
+                    else await self._with_position_overrides_async(finished.value)
+                )
+            _raise_if_combine_expired()
+            count += 1
+            if count % 16 == 0:
+                await _yield_combine_cancellation()
+
+    def _rewrite_steps(
+        self, wires: Sequence[Mapping[str, Any]], *, positions: tuple[int, ...] | None = None
+    ) -> Generator[None, None, dict[int, MessageType]]:
+        """Validate one complete result before publishing any of its content variants."""
+
+        if type(wires) not in {list, tuple}:
+            raise ValueError("message rewrite must return a message list")
+        selected = tuple(range(len(self))) if positions is None else positions
+        if len(wires) != len(selected):
+            raise ValueError("message rewrite must return one message per input")
+        overrides: dict[int, MessageType] = {}
+        calls = {call.id: call for call in self._root._all_calls if call._readable_for_rewrite()}
+        for position, wire in zip(selected, wires, strict=True):
+            yield
+            if type(wire) is not dict:
+                raise ValueError("rewritten messages must be JSON objects")
+            wire = cast(dict[str, Any], wire)
+            # Validate bounded JSON before equality or Pydantic sees adapter-owned objects.
+            _checked_rewrite_json(wire, self._root._max_nesting_depth)
+            original = self[position]
+            ordinal = self._ordinals[position]
+            original_wire = original.to_openai_dict()
+            if wire == original_wire:
+                continue
+            if wire.get("tool_calls") or (
+                isinstance(original, AssistantMessage) and original.tool_calls
+            ):
+                raise ValueError("a changed message and its source must make no tool calls")
+            role = wire.get("role")
+            probe: list[dict[str, Any]] = [wire]
+            if role == "tool":
+                # Validate the standalone message shape without requiring this view to
+                # include its call. Actual model dispatch still checks self-containment.
+                probe = [
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "type": "function",
+                                "id": wire.get("tool_call_id"),
+                                "function": {"name": "rewrite_shape", "arguments": "{}"},
+                            }
+                        ],
+                    },
+                    wire,
+                ]
+            try:
+                parsed = Messages.from_openai(
+                    probe, max_nesting_depth=self._root._max_nesting_depth
+                )
+            except (ConversationValidationError, TypeError, ValueError) as exc:
+                raise ValueError("rewritten message is not valid OpenAI data") from exc
+            replacement = parsed[-1]
+            if isinstance(replacement, AssistantMessage) and replacement.tool_calls:
+                raise ValueError("a rewritten message must make no tool calls")
+            if replacement.content != original.content:
+                raise ValueError("a rewritten message must preserve its source text")
+            object.__setattr__(replacement, "_message_index", ordinal)
+            object.__setattr__(replacement, "_provenance", original._content_provenance())
+            object.__setattr__(replacement, "_synthetic_identity", original._synthetic_identity)
+            anchor = original._rewrite_source or self._root._items[ordinal]
+            object.__setattr__(replacement, "_rewrite_source", anchor)
+            object.__setattr__(
+                replacement,
+                "_rewrite_content_changed",
+                original._rewrite_content_changed
+                or replacement.source_content != original.source_content,
+            )
+            if isinstance(replacement, ToolMessage):
+                object.__setattr__(replacement, "_call", calls.get(replacement.tool_call_id))
+            overrides[position] = replacement
+        return overrides
+
+    async def _with_overrides_async(self, overrides: Mapping[int, MessageType]) -> Messages:
+        if any(ordinal not in self._ordinal_set for ordinal in overrides):
+            raise ValueError("transformed message override is outside its source selection")
+        return await self._with_position_overrides_async(
+            {
+                position: overrides[ordinal]
+                for position, ordinal in enumerate(self._ordinals)
+                if ordinal in overrides
+            }
+        )
+
+    async def _with_position_overrides_async(
+        self, overrides: Mapping[int, MessageType]
+    ) -> Messages:
+        """Apply view-local tool relinking with deadline and cancellation checkpoints."""
+
+        steps = self._override_steps(overrides)
+        count = 0
+        _raise_if_combine_expired()
+        while True:
+            try:
+                next(steps)
+            except StopIteration as finished:
+                _raise_if_combine_expired()
+                return finished.value
+            count += 1
+            if count % 256 == 0:
+                _raise_if_combine_expired()
+            if count % 2048 == 0:
+                await _yield_combine_cancellation()
+
+    def _override_steps(
+        self, overrides: Mapping[int, MessageType]
+    ) -> Generator[None, None, Messages]:
+        """Return this view with content variants and a view-local linked tool graph."""
+
+        if any(position < 0 or position >= len(self) for position in overrides):
+            raise ValueError("transformed message override is outside its source selection")
+        view = self._view_ordinals(self._ordinals)
+        selected = {
+            position: overrides.get(position, self[position]) for position in range(len(self))
+        }
+        selected_by_ordinal: dict[int, list[MessageType]] = {}
+        for position, message in selected.items():
+            selected_by_ordinal.setdefault(self._ordinals[position], []).append(message)
+
+        # A transformed assistant/result must never traverse back into the canonical graph.
+        # Prefer selected variants, then clone any linked counterpart outside this selection.
+        call_sources: dict[str, ToolCall] = {}
+        response_sources: dict[str, ToolMessage] = {}
+        for position, message in selected.items():
+            yield
+            if not message._readable_for_rewrite() and not (
+                isinstance(message, AssistantMessage)
+                and (
+                    position in overrides
+                    or any(call._response is not None for call in message.tool_calls)
+                )
+            ):
+                continue
+            if isinstance(message, AssistantMessage):
+                call_sources.update((call.id, call) for call in message.tool_calls)
+            elif isinstance(message, ToolMessage):
+                if message.tool_call_id in response_sources:
+                    raise ValueError("message rewrite contains duplicate tool results")
+                response_sources[message.tool_call_id] = message
+        for response in tuple(response_sources.values()):
+            yield
+            if response._call is not None:
+                call_sources.setdefault(response.tool_call_id, response._call)
+        for call in tuple(call_sources.values()):
+            yield
+            selected_responses = (
+                selected_by_ordinal.get(call._response.message_index, [])
+                if call._response is not None
+                else []
+            )
+            if call._response is not None and (
+                not selected_responses
+                or any(
+                    isinstance(response, ToolMessage) and response.tool_call_id == call.id
+                    for response in selected_responses
+                )
+            ):
+                response_sources.setdefault(call.id, call._response)
+
+        call_clones: dict[str, ToolCall] = {}
+        for call_id, call in call_sources.items():
+            yield
+            clone = call.model_copy()
+            object.__setattr__(clone, "_arguments_cache", None)
+            object.__setattr__(clone, "_response", None)
+            call_clones[call_id] = clone
+        response_clones: dict[str, ToolMessage] = {}
+        for call_id, response in response_sources.items():
+            yield
+            clone = response.model_copy()
+            object.__setattr__(clone, "_call", None)
+            response_clones[call_id] = clone
+        for call_id, call in call_clones.items():
+            yield
+            response = response_clones.get(call_id)
+            if response is not None:
+                object.__setattr__(call, "_response", response)
+                object.__setattr__(response, "_call", call)
+
+        for position, message in selected.items():
+            yield
+            if not message._readable_for_rewrite():
+                if isinstance(message, AssistantMessage) and any(
+                    call.id in call_clones for call in message.tool_calls
+                ):
+                    selected[position] = message.model_copy(
+                        update={
+                            "tool_calls": tuple(
+                                call_clones.get(call.id, call) for call in message.tool_calls
+                            )
+                        }
+                    )
+                continue
+            if isinstance(message, AssistantMessage) and message.tool_calls:
+                message = message.model_copy(
+                    update={
+                        "tool_calls": tuple(call_clones[call.id] for call in message.tool_calls)
+                    }
+                )
+            elif isinstance(message, ToolMessage):
+                message = response_clones[message.tool_call_id]
+            selected[position] = message
+        view._install_variants(tuple(selected.values()))
+        object.__setattr__(view, "_chunk", self._chunk)
+        return view
+
+    @classmethod
+    def _coalesce_combine_roots(
+        cls,
+        parts: tuple[Messages, ...],
+        meter: _CombineMeter,
+    ) -> Generator[None, None, tuple[Messages, ...]]:
+        """Graft bounded synthetic units onto one source root before normal relinking."""
+
+        first_root = parts[0]._root
+        if all(part._root is first_root for part in parts[1:]):
+            return parts
+
+        source_root: Messages | None = None
+        for part in parts:
+            candidate = part._root._source_root
+            if candidate is None:
+                continue
+            if source_root is not None and candidate is not source_root:
+                raise ValueError(
+                    "combined source-backed selections must share one canonical source"
+                )
+            source_root = candidate
+
+        if source_root is not None and len(source_root._items) > _MAX_COMBINED_MESSAGES:
+            raise ValueError(f"combined message source exceeds {_MAX_COMBINED_MESSAGES} messages")
+        items: list[MessageType] = []
+        if source_root is not None:
+            for canonical in source_root._items:
+                yield from _charge_combine_steps(
+                    meter,
+                    "canonical_message_visits",
+                )
+                items.append(canonical)
+        registry = source_root._tool_call_types if source_root is not None else MappingProxyType({})
+        nesting = source_root._max_nesting_depth if source_root is not None else 100
+        synthetic_ordinals: dict[tuple[str, object], int] = {}
+        synthetic_sources: dict[tuple[str, object], MessageType] = {}
+        specifications: list[tuple[Messages, tuple[int, ...], list[MessageType]]] = []
+
+        for part in parts:
+            mapped_ordinals: list[int] = []
+            mapped_items: list[MessageType] = []
+            for position, ordinal in enumerate(part._ordinals):
+                yield from _charge_combine_steps(meter, "selection_visits")
+                selected = part[position]
+                key = _synthetic_key(selected)
+                if key is None:
+                    if source_root is None or part._root._source_root is not source_root:
+                        raise ValueError("a constructed message is missing synthetic identity")
+                    mapped = selected.message_index
+                    if (
+                        mapped < 0
+                        or mapped >= len(source_root._items)
+                        or (
+                            type(source_root._items[mapped]) is not type(selected)
+                            and selected._rewrite_source is not source_root._items[mapped]
+                        )
+                    ):
+                        raise ValueError(
+                            "source-backed message does not match its canonical source"
+                        )
+                else:
+                    mapped = synthetic_ordinals.get(key, -1)
+                    canonical = part._root._items[ordinal]
+                    if mapped >= 0 and synthetic_sources[key] is not canonical:
+                        previous = yield from _message_variant_steps(
+                            synthetic_sources[key], meter, message_index=mapped
+                        )
+                        current = yield from _message_variant_steps(
+                            canonical, meter, message_index=mapped
+                        )
+                        if not (
+                            yield from _variant_representations_equal_steps(
+                                previous, current, meter
+                            )
+                        ):
+                            raise ValueError("constructed identity has different content variants")
+                    if mapped < 0:
+                        if len(synthetic_ordinals) >= _MAX_SYNTHETIC_MESSAGES:
+                            raise ValueError(
+                                "combined input exceeds "
+                                f"{_MAX_SYNTHETIC_MESSAGES} constructed messages"
+                            )
+                        if len(items) >= _MAX_COMBINED_MESSAGES:
+                            raise ValueError(
+                                "combined message selection exceeds "
+                                f"{_MAX_COMBINED_MESSAGES} messages"
+                            )
+                        canonical = part._root._items[ordinal]
+                        if (
+                            _synthetic_key(canonical) != key
+                            or isinstance(canonical, ToolMessage)
+                            or isinstance(canonical, AssistantMessage)
+                            and canonical.tool_calls
+                        ):
+                            raise ValueError("constructed messages cannot inject tool linkage")
+                        yield from _charge_combine_steps(
+                            meter,
+                            "message_clone_visits",
+                        )
+                        clone = canonical.model_copy()
+                        object.__setattr__(clone, "_message_index", len(items))
+                        mapped = len(items)
+                        synthetic_ordinals[key] = mapped
+                        synthetic_sources[key] = canonical
+                        items.append(clone)
+                mapped_ordinals.append(mapped)
+                piece = selected
+                reanchor = (
+                    key is not None
+                    and piece._rewrite_source is part._root._items[ordinal]
+                    and piece._rewrite_source is not items[mapped]
+                )
+                if key is not None and (piece.message_index != mapped or reanchor):
+                    yield from _charge_combine_steps(meter, "message_clone_visits")
+                    piece = piece.model_copy()
+                    object.__setattr__(piece, "_message_index", mapped)
+                    if reanchor:
+                        object.__setattr__(piece, "_rewrite_source", items[mapped])
+                mapped_items.append(piece)
+            specifications.append((part, tuple(mapped_ordinals), mapped_items))
+
+        aggregate = cls._from_items(
+            tuple(items),
+            registry,
+            nesting,
+            source_root=source_root,
+        )
+        normalized = []
+        for original, ordinals, variants in specifications:
+            view = aggregate._view_ordinals(ordinals)
+            view._install_variants(variants)
+            object.__setattr__(view, "_chunk", original._chunk)
+            normalized.append(view)
+        return tuple(normalized)
+
+    @classmethod
+    def _combine_steps(
+        cls,
+        parts: Sequence[Messages],
+        metrics: _CombineMetrics,
+        *,
+        mapped: bool = False,
+    ) -> Generator[None, None, Messages]:
+        """Combine in bounded steps that sync and async callers checkpoint identically."""
+
+        meter = _CombineMeter(metrics)
+        if not isinstance(parts, Sequence) or isinstance(parts, str | bytes | bytearray):
+            raise TypeError("parts must be a sequence of Messages values")
+        part_limit = _MAX_COMBINED_MESSAGES if mapped else _MAX_COMBINED_MESSAGE_PARTS
+        if len(parts) > part_limit:
+            raise ValueError(f"cannot combine more than {part_limit} message selections")
+        if any(not isinstance(part, Messages) for part in parts):
+            raise TypeError("every combined value must be Messages")
+        present = tuple(part for part in parts if part)
+        if not present:
+            return parts[0]._view_ordinals(()) if parts else cls()
+        present = yield from cls._coalesce_combine_roots(present, meter)
+        root = present[0]._root
+        if any(part._root is not root for part in present[1:]):
+            raise AssertionError("combined message roots were not normalized")
+        count = sum(len(part) for part in present)
+        if count > _MAX_COMBINED_MESSAGES:
+            raise ValueError(
+                f"combined message selection exceeds {_MAX_COMBINED_MESSAGES} messages"
+            )
+        combined = present[0]._view_ordinals(
+            ordinal for part in present for ordinal in part._ordinals
+        )
+        whole = object()
+        pieces: dict[int, MessageType | object] = {}
+        ordered_pieces: list[MessageType | object] = []
+        variant_representations: dict[int, tuple[Message, object]] = {}
+        variant_compatibility: dict[tuple[int, int], tuple[Message, bool]] = {}
+        for part in present:
+            for position, ordinal in enumerate(part._ordinals):
+                if meter.record("selection_visits") and meter.checkpoint():
+                    yield
+                piece = part._position_variants.get(position, part._segments.get(ordinal, whole))
+                ordered_pieces.append(piece)
+                if ordinal not in pieces:
+                    pieces[ordinal] = piece
+                    continue
+                existing = pieces[ordinal]
+                if existing is piece:
+                    yield from _charge_combine_steps(meter, "variant_cache_hits")
+                    continue
+                if not isinstance(existing, Message) or not isinstance(piece, Message):
+                    continue
+                compatibility_key = (ordinal, id(piece))
+                cached = variant_compatibility.get(compatibility_key)
+                if cached is not None and cached[0] is piece:
+                    yield from _charge_combine_steps(meter, "variant_cache_hits")
+                    compatible = cached[1]
+                else:
+                    existing_representation = yield from _memoized_message_variant_steps(
+                        existing,
+                        meter,
+                        variant_representations,
+                    )
+                    piece_representation = yield from _memoized_message_variant_steps(
+                        piece,
+                        meter,
+                        variant_representations,
+                    )
+                    compatible = yield from _variant_representations_equal_steps(
+                        existing_representation,
+                        piece_representation,
+                        meter,
+                    )
+                    variant_compatibility[compatibility_key] = (piece, compatible)
+                if compatible:
+                    ordered_pieces[-1] = existing
+                elif (
+                    isinstance(existing, ToolMessage)
+                    and isinstance(piece, ToolMessage)
+                    or isinstance(existing, AssistantMessage)
+                    and isinstance(piece, AssistantMessage)
+                    and existing.tool_calls
+                    and piece.tool_calls
+                ):
+                    # Ordinary occurrences may have distinct variants. Two variants
+                    # carrying the same tool unit remain invalid; stop at the first
+                    # conflict rather than traversing all repeated selections.
+                    raise ValueError(
+                        "cannot combine different content variants of the same source message"
+                    )
+
+        canonical_tools: dict[str, _CanonicalToolUnit] = {}
+        for ordinal, canonical in enumerate(root._items):
+            if meter.record("canonical_message_visits") and meter.checkpoint():
+                yield
+            if isinstance(canonical, AssistantMessage):
+                for call in canonical.tool_calls:
+                    if meter.record("canonical_call_visits") and meter.checkpoint():
+                        yield
+                    call_id = _require_tool_identity(call.id, "canonical tool call")
+                    if call_id in canonical_tools:
+                        raise ValueError(
+                            f"canonical source contains ambiguous tool-call ID {call_id!r}"
+                        )
+                    if len(canonical_tools) >= _MAX_COMBINED_TOOL_IDENTITIES:
+                        raise ValueError(
+                            "canonical source exceeds "
+                            f"{_MAX_COMBINED_TOOL_IDENTITIES} tool identities"
+                        )
+                    if call.message_index != ordinal:
+                        raise ValueError(
+                            "canonical tool call does not match its source message identity"
+                        )
+                    canonical_tools[call_id] = _CanonicalToolUnit(ordinal, call)
+                continue
+            if isinstance(canonical, ToolMessage):
+                if meter.record("canonical_response_visits") and meter.checkpoint():
+                    yield
+                call_id = _require_tool_identity(
+                    canonical.tool_call_id,
+                    "canonical tool result",
+                )
+                if meter.record("canonical_lookups") and meter.checkpoint():
+                    yield
+                unit = canonical_tools.get(call_id)
+                if unit is None:
+                    raise ValueError("canonical tool result has no earlier compatible tool call")
+                if unit.response is not None:
+                    raise ValueError(
+                        f"canonical source contains ambiguous tool-result ID {call_id!r}"
+                    )
+                if canonical._call is not unit.call or unit.call._response is not canonical:
+                    raise ValueError("canonical tool call and result have incompatible links")
+                unit.response_ordinal = ordinal
+                unit.response = canonical
+
+        for unit in canonical_tools.values():
+            if meter.record("canonical_link_checks") and meter.checkpoint():
+                yield
+            if (unit.call._response is None) != (unit.response is None):
+                raise ValueError("canonical tool call has an incompatible hidden result")
+
+        selected_calls: dict[str, tuple[int, ToolCall, _CanonicalToolUnit]] = {}
+        selected_responses: dict[str, tuple[int, ToolMessage, _CanonicalToolUnit]] = {}
+        selected_assistants: dict[int, AssistantMessage] = {}
+        response_positions: dict[str, int] = {}
+        relink_tool_variants = False
+        for position, (ordinal, piece) in enumerate(
+            zip(combined._ordinals, ordered_pieces, strict=True)
+        ):
+            if meter.record("selected_message_visits") and meter.checkpoint():
+                yield
+            message = root._items[ordinal] if piece is whole else piece
+            if not isinstance(message, Message) or message.message_index != ordinal:
+                raise ValueError("combined content variant does not match its source message")
+            if message._provenance is not None:
+                for segment in message._provenance:
+                    if meter.record("provenance_visits") and meter.checkpoint():
+                        yield
+                    for source in (*segment.sources, *segment.parts):
+                        if meter.record("provenance_visits") and meter.checkpoint():
+                            yield
+                        synthetic_source = _synthetic_key(message) is not None
+                        if (
+                            not synthetic_source
+                            and source.message_index != ordinal
+                            or synthetic_source
+                            and (
+                                root._source_root is None
+                                or source.message_index >= len(root._source_root._items)
+                            )
+                        ):
+                            raise ValueError(
+                                "combined content variant has incompatible source provenance"
+                            )
+            if isinstance(message, AssistantMessage):
+                canonical = root._items[ordinal]
+                rewritten = message._rewrite_source is canonical
+                if not isinstance(canonical, AssistantMessage) and not rewritten:
+                    raise ValueError("combined tool-call variant does not match its source message")
+                canonical_calls = (
+                    canonical.tool_calls if isinstance(canonical, AssistantMessage) else ()
+                )
+                if message.tool_calls:
+                    selected_assistants[position] = message
+                if len(message.tool_calls) != len(canonical_calls):
+                    raise ValueError(
+                        "combined tool-call variant does not preserve its source tool identities"
+                    )
+                for call, canonical_call in zip(
+                    message.tool_calls,
+                    canonical_calls,
+                    strict=True,
+                ):
+                    if meter.record("selected_call_visits") and meter.checkpoint():
+                        yield
+                    call_id = _require_tool_identity(call.id, "selected tool call")
+                    if meter.record("canonical_lookups") and meter.checkpoint():
+                        yield
+                    unit = canonical_tools.get(call_id)
+                    if (
+                        unit is None
+                        or unit.call is not canonical_call
+                        or unit.call_ordinal != ordinal
+                        or call.message_index != ordinal
+                        or not _same_tool_call_identity(call, unit.call)
+                    ):
+                        raise ValueError(
+                            "combined tool-call variant does not match its source tool identity"
+                        )
+                    if call_id in selected_calls:
+                        raise ValueError(
+                            f"message selection contains duplicate tool-call ID {call_id!r}"
+                        )
+                    if len(selected_calls) >= _MAX_COMBINED_TOOL_IDENTITIES:
+                        raise ValueError(
+                            "combined selection exceeds "
+                            f"{_MAX_COMBINED_TOOL_IDENTITIES} tool identities"
+                        )
+                    selected_calls[call_id] = (ordinal, call, unit)
+                relink_tool_variants = relink_tool_variants or (
+                    piece is not whole and bool(message.tool_calls)
+                )
+            elif isinstance(message, ToolMessage):
+                if meter.record("selected_response_visits") and meter.checkpoint():
+                    yield
+                call_id = _require_tool_identity(
+                    message.tool_call_id,
+                    "selected tool result",
+                )
+                if meter.record("canonical_lookups") and meter.checkpoint():
+                    yield
+                unit = canonical_tools.get(call_id)
+                if unit is None or (
+                    unit.response_ordinal != ordinal
+                    and message._rewrite_source is not root._items[ordinal]
+                ):
+                    raise ValueError(
+                        "combined tool-result variant does not match its source tool identity"
+                    )
+                if call_id in selected_responses:
+                    raise ValueError(
+                        "message selection contains duplicate tool-result for tool-call ID "
+                        f"{call_id!r}"
+                    )
+                if len(selected_responses) >= _MAX_COMBINED_TOOL_IDENTITIES:
+                    raise ValueError(
+                        f"combined selection exceeds {_MAX_COMBINED_TOOL_IDENTITIES} tool results"
+                    )
+                selected_responses[call_id] = (ordinal, message, unit)
+                response_positions[call_id] = position
+                relink_tool_variants = relink_tool_variants or piece is not whole
+
+        variants: list[MessageType] = [
+            root._items[ordinal] if not isinstance(piece, Message) else cast(MessageType, piece)
+            for ordinal, piece in zip(combined._ordinals, ordered_pieces, strict=True)
+        ]
+        for _ in pieces:
+            if meter.record("segment_visits") and meter.checkpoint():
+                yield
+
+        if relink_tool_variants:
+            call_clones: dict[str, ToolCall] = {}
+            for call_id, (ordinal, call, _unit) in selected_calls.items():
+                if meter.record("call_clone_visits") and meter.checkpoint():
+                    yield
+                clone = call.model_copy()
+                object.__setattr__(clone, "_arguments_cache", None)
+                object.__setattr__(clone, "_response", None)
+                object.__setattr__(clone, "_message_index", ordinal)
+                call_clones[call_id] = clone
+            response_clones: dict[str, ToolMessage] = {}
+            for call_id, (ordinal, response, _unit) in selected_responses.items():
+                if meter.record("response_clone_visits") and meter.checkpoint():
+                    yield
+                clone = response.model_copy()
+                object.__setattr__(clone, "_call", None)
+                object.__setattr__(clone, "_message_index", ordinal)
+                response_clones[call_id] = clone
+            for call_id, call in call_clones.items():
+                response = response_clones.get(call_id)
+                if response is None:
+                    continue
+                if meter.record("relink_visits") and meter.checkpoint():
+                    yield
+                unit = selected_calls[call_id][2]
+                response_unit = selected_responses[call_id][2]
+                if unit is not response_unit:
+                    raise ValueError(
+                        "combined tool-call and tool-result variants have mismatched identities"
+                    )
+                object.__setattr__(call, "_response", response)
+                object.__setattr__(response, "_call", call)
+            for position, assistant in selected_assistants.items():
+                cloned_calls: list[ToolCall] = []
+                for call in assistant.tool_calls:
+                    if meter.record("assembly_visits") and meter.checkpoint():
+                        yield
+                    cloned_calls.append(call_clones[call.id])
+                if meter.record("message_clone_visits") and meter.checkpoint():
+                    yield
+                variants[position] = assistant.model_copy(
+                    update={"tool_calls": tuple(cloned_calls)}
+                )
+            for call_id in selected_responses:
+                if meter.record("relink_visits") and meter.checkpoint():
+                    yield
+                variants[response_positions[call_id]] = response_clones[call_id]
+
+        combined._install_variants(variants)
+        object.__setattr__(combined, "_chunk", all(part._chunk for part in present))
+        if meter.checkpoint(finish=True):
+            yield
+        return combined
+
+    @classmethod
+    def combine(
+        cls,
+        parts: Sequence[Messages],
+        *,
+        _metrics: _CombineMetrics | None = None,
+    ) -> Messages:
+        """Combine source-backed and explicitly constructed selections in written order.
+
+        Combination normally reuses immutable message objects. When independently evaluated
+        tool views need a self-contained call/result graph, it returns immutable relinked
+        variants instead; callers must not rely on object identity. Value, content, provenance,
+        order, transcript indexes, and tool identities are preserved. Constructed messages keep
+        separate scan-local identity and unmapped provenance. Empty selections are ignored.
+        Source-backed selections must share one canonical source, and work is bounded.
+        """
+
+        _raise_if_combine_expired()
+        steps = cls._combine_steps(parts, _metrics or _CombineMetrics())
+        while True:
+            try:
+                next(steps)
+            except StopIteration as finished:
+                return finished.value
+            _raise_if_combine_expired()
+
+    @classmethod
+    async def _combine_async(
+        cls,
+        parts: Sequence[Messages],
+        *,
+        _metrics: _CombineMetrics | None = None,
+        _mapped: bool = False,
+    ) -> Messages:
+        """Async evaluator path with the same work accounting plus cancellation yields."""
+
+        _raise_if_combine_expired()
+        metrics = _metrics or _CombineMetrics()
+        steps = cls._combine_steps(parts, metrics, mapped=_mapped)
+        while True:
+            try:
+                next(steps)
+            except StopIteration as finished:
+                return finished.value
+            _raise_if_combine_expired()
+            if metrics.checkpoints % _COMBINE_CANCELLATION_CHECK_INTERVAL == 0:
+                await _yield_combine_cancellation()
 
     def _select_ranges(
         self, ordinals: Iterable[int], ranges: Mapping[int, tuple[int, int]]
@@ -1264,37 +2860,168 @@ class Messages(Sequence[MessageType]):
         """
 
         view = self._select_ordinals(ordinals)
-        segments = dict(view._segments)
-        for ordinal, (start, end) in ranges.items():
+        for ordinal in ranges:
             if not view._contains_root_ordinal(ordinal):
                 raise ValueError("a divided message must be selected by the view")
-            segments[ordinal] = self._root._items[ordinal]._segment_of(start, end)
-        object.__setattr__(view, "_segments", MappingProxyType(segments))
+        view._install_variants(
+            tuple(
+                message._segment_of(*ranges[message.message_index])
+                if message.message_index in ranges
+                else message
+                for message in view
+            )
+        )
         object.__setattr__(view, "_chunk", True)
         return view
 
     @property
     def span(self) -> Span:
-        """Return where this view sits in its root conversation, first message to last.
+        """Return the source envelope covered by this view.
 
         Messages inside the span that the view does not select, such as the assistant
-        turns of ``user_messages``, are not part of it.
+        turns of ``user_messages``, are not part of it. A reordered or repeated composition
+        reports the earliest through latest source message while preserving its own iteration
+        order separately.
         """
 
         if not self._ordinals:
             raise ValueError("an empty message selection has no span")
-        first, last = self._ordinals[0], self._ordinals[-1]
+        if self._position_variants:
+            return self._occurrence_span()
+        first, last = min(self._ordinals), max(self._ordinals)
+        part_contexts = {
+            ordinal: source_part_mapping_for(
+                self._message_at(ordinal)._content_provenance(),
+                0,
+                len(self._message_at(ordinal).content),
+            )[0]
+            for ordinal in dict.fromkeys(self._ordinals)
+            if self._message_at(ordinal)._provenance is not None
+            and self._message_at(ordinal).content
+        }
         first_piece = self._segments.get(first)
         last_piece = self._segments.get(last)
-        start = 0 if first_piece is None else first_piece._range[0]
-        end = len(self._root._items[last].content) if last_piece is None else last_piece._range[1]
-        return Span(first, start, end, end_message_index=last)
+        first_ranges = (
+            source_ranges_for(first_piece._provenance, 0, len(first_piece.content))
+            if first_piece is not None
+            and first_piece._provenance is not None
+            and first_piece.content
+            else ()
+        )
+        last_ranges = (
+            source_ranges_for(last_piece._provenance, 0, len(last_piece.content))
+            if last_piece is not None and last_piece._provenance is not None and last_piece.content
+            else ()
+        )
+        start = (
+            0
+            if _synthetic_key(self._message_at(first)) is not None
+            else min(source.message_start for source in first_ranges)
+            if first_ranges
+            else first_piece._range[0]
+            if first_piece is not None and first_piece._segment is not None
+            else 0
+        )
+        end = (
+            len(self._message_at(last).content)
+            if _synthetic_key(self._message_at(last)) is not None or part_contexts.get(last)
+            else max(source.message_end for source in last_ranges)
+            if last_ranges
+            else last_piece._range[1]
+            if last_piece is not None and last_piece._segment is not None
+            else len(self._root._items[last].content)
+        )
+        contains_constructed = any(
+            _synthetic_key(self._message_at(ordinal)) is not None or part_contexts.get(ordinal)
+            for ordinal in self._ordinals
+        )
+        mapped: list[ContentSourceRange] = []
+        mapped_seen: set[ContentSourceRange] = set()
+        unmapped = False
+        if contains_constructed:
+            for ordinal in self._ordinals:
+                message = self._message_at(ordinal)
+                if not message.content:
+                    unmapped = unmapped or _synthetic_key(message) is not None
+                    continue
+                ranges, has_unmapped = source_mapping_for(
+                    message._content_provenance(),
+                    0,
+                    len(message.content),
+                )
+                unmapped = unmapped or has_unmapped
+                for source in ranges:
+                    if source not in mapped_seen:
+                        mapped_seen.add(source)
+                        mapped.append(source)
+        return Span(
+            first,
+            start,
+            end,
+            end_message_index=last,
+            source_ranges=tuple(mapped),
+            source_unmapped=unmapped,
+            source_parts=tuple(
+                dict.fromkeys(
+                    part for ordinal in self._ordinals for part in part_contexts.get(ordinal, ())
+                )
+            ),
+        )
+
+    def _occurrence_span(self) -> Span:
+        """Envelope all occurrence variants, including distinct ranges of one source."""
+
+        spans = [self._view_positions((position,)).span for position in range(len(self))]
+        first = min(span.message_index for span in spans)
+        last = max(
+            span.end_message_index if span.end_message_index is not None else span.message_index
+            for span in spans
+        )
+        contextual = any(
+            span.source_ranges or span.source_parts or span.source_unmapped for span in spans
+        )
+        ranges: dict[ContentSourceRange, None] = {}
+        if contextual:
+            for message in self:
+                if message.content:
+                    mapped, _ = source_mapping_for(
+                        message._content_provenance(), 0, len(message.content)
+                    )
+                    ranges.update(dict.fromkeys(mapped))
+        return Span(
+            first,
+            min(span.start for span in spans if span.message_index == first),
+            max(span.end for span in spans if span.end_message_index == last),
+            end_message_index=last,
+            source_ranges=tuple(ranges),
+            source_unmapped=any(span.source_unmapped for span in spans),
+            source_parts=tuple(dict.fromkeys(part for span in spans for part in span.source_parts)),
+        )
+
+    def source_ranges(
+        self, message_index: int, start: int, end: int
+    ) -> tuple[ContentSourceRange, ...]:
+        """Map one selected message range to original message/content-part offsets."""
+
+        if (
+            isinstance(message_index, bool)
+            or not isinstance(message_index, int)
+            or message_index not in self._ordinal_set
+        ):
+            raise ValueError("source range message_index must name a selected message")
+        result = self._message_at(message_index)._source_ranges(start, end)
+        for message in self._position_variants.values():
+            if (
+                message.message_index == message_index
+                and message._source_ranges(start, end) != result
+            ):
+                raise ValueError("source range is ambiguous; bind a span to one occurrence")
+        return result
 
     def _contains_root_ordinal(self, ordinal: int) -> bool:
         """Return whether this view selects one root-message ordinal."""
 
-        position = bisect_left(self._ordinals, ordinal)
-        return position < len(self._ordinals) and self._ordinals[position] == ordinal
+        return ordinal in self._ordinal_set
 
     def _is_root_view(self) -> bool:
         return self is self._root
@@ -1303,6 +3030,15 @@ class Messages(Sequence[MessageType]):
         """Return whether both values are views of the same canonical conversation."""
 
         return isinstance(other, Messages) and self._root is other._root
+
+    def shares_source_with(self, other: Messages) -> bool:
+        """Return whether both values retain one canonical conversation source."""
+
+        return (
+            isinstance(other, Messages)
+            and self._root._source_root is not None
+            and self._root._source_root is other._root._source_root
+        )
 
     @dsl_function(
         return_type="string",
@@ -1366,6 +3102,28 @@ class Messages(Sequence[MessageType]):
             content = message.content
             return content[max(0, span.start - left) : min(len(content), span.end + right)]
         message = self._span_message(span, require_bound=True)
+        selected = self._segments.get(span.message_index)
+        if isinstance(span._view, Message):
+            selected = next(
+                (
+                    message
+                    for message in self
+                    if message.message_index == span.message_index
+                    and (message is span._view or _same_message_variant(message, span._view))
+                ),
+                None,
+            )
+        if (
+            span._view is not None
+            and selected is not None
+            and isinstance(span._view, Message)
+            and _same_message_variant(selected, span._view)
+        ):
+            content = selected.content
+            assert span._view_start is not None and span._view_end is not None
+            return content[
+                max(0, span._view_start - left) : min(len(content), span._view_end + right)
+            ]
         content = message.content
         return content[max(0, span.start - left) : min(len(content), span.end + right)]
 
@@ -1397,25 +3155,58 @@ class Messages(Sequence[MessageType]):
         return "".join(covered)
 
     def _bind_span(self, span: Span) -> Span:
-        """Validate coordinates and bind a producer span to its canonical message."""
+        """Map a model-local span to its selected source or constructed message."""
 
-        index = span.message_index
-        if index < len(self._ordinals):
-            ordinal = self._ordinals[index]
-        elif self._contains_root_ordinal(index):
-            # Accept an existing adapter that reports the root ordinal of a selected view.
-            ordinal = index
+        if not isinstance(span, Span):
+            raise TypeError("model span must be a Span")
+        if not span.within_one_message:
+            raise ValueError("a model span must stay within one selected message")
+        local_index = span.message_index
+        if local_index < len(self._ordinals):
+            ordinal = self._ordinals[local_index]
+        elif self._contains_root_ordinal(local_index):
+            # Retain adapters that report a selected root ordinal.
+            ordinal = local_index
         else:
-            raise ValueError("span message index is outside the messages the model was sent")
-        span = replace(span, message_index=ordinal, end_message_index=ordinal)
-        segment = self._segments.get(ordinal)
-        if segment is not None:
-            # A span over a segment is relative to the segment's text; report it in the
-            # coordinates of the whole message.
-            start, end = segment._range
-            if span.end > end - start:
-                raise ValueError("span is outside message content")
-            span = replace(span, start=span.start + start, end=span.end + start)
+            raise ValueError("span message index is outside the model input")
+        selected = self[local_index] if local_index < len(self) else self._message_at(ordinal)
+        if span.end > len(selected.content):
+            raise ValueError("span is outside message content")
+        if span.end <= span.start and selected.content:
+            raise ValueError("span over message text must not be empty")
+
+        ranges: tuple[ContentSourceRange, ...] = ()
+        unmapped = _synthetic_key(selected) is not None
+        if span.end > span.start:
+            ranges, unmapped = source_mapping_for(
+                selected._content_provenance(),
+                span.start,
+                span.end,
+            )
+        synthetic = _synthetic_key(selected) is not None
+        source_parts, context_known = source_part_mapping_for(
+            selected._content_provenance(), span.start, span.end
+        )
+        if not synthetic and unmapped and not context_known:
+            raise ValueError("transformed range includes inserted text with no source position")
+
+        start, end = span.start, span.end
+        if not synthetic and ranges and not unmapped:
+            start = min(source.message_start for source in ranges)
+            end = max(source.message_end for source in ranges)
+        span = replace(
+            span,
+            message_index=ordinal,
+            end_message_index=ordinal,
+            start=start,
+            end=end,
+            source_ranges=ranges if selected._provenance is not None or synthetic else (),
+            source_unmapped=unmapped,
+            source_parts=source_parts,
+            _view=selected,
+            _view_start=span.start,
+            _view_end=span.end,
+        )
         message = self._span_message(span, require_bound=False)
         origin = self._root._origins[ordinal]
         if origin is not None:
@@ -1441,13 +3232,19 @@ class Messages(Sequence[MessageType]):
         if not self._contains_root_ordinal(span.message_index):
             raise ValueError("span message is not selected by this Messages value")
         message = self._root._items[span.message_index]
+        bounds_message = (
+            span._view
+            if isinstance(span._view, Message)
+            and (_synthetic_key(span._view) is not None or span.source_parts)
+            else message
+        )
         if require_bound and span._message is None:
             raise ValueError("span is not bound to a source message")
         if require_bound and span._message is not message:
             raise ValueError("span source message is not present in this Messages value")
-        if span.end > len(message.content):
+        if span.end > len(bounds_message.content):
             raise ValueError("span is outside message content")
-        if span.end <= span.start and message.content:
+        if span.end <= span.start and bounds_message.content:
             raise ValueError("span over message text must not be empty")
         return message
 
@@ -1458,38 +3255,74 @@ class Messages(Sequence[MessageType]):
             ordinal for ordinal in ordinals if self._contains_root_ordinal(ordinal)
         )
 
+    def _select_role(self, role: str) -> Messages:
+        """Keep messages of ``role`` in this value's current order."""
+
+        return self._view_positions(
+            position for position, message in enumerate(self) if message.role == role
+        )
+
     def _select_positions(self, positions: Iterable[int]) -> Messages:
         """Return a reference-backed sub-view from LOCAL positions of this collection.
 
-        ``positions`` index into this view's own sequence (0..len-1); they are mapped through
-        to the underlying root ordinals so the result reuses the SAME canonical ``Message``
-        objects — no copy, no re-index. Used by token-bounded chunking to build chunks that
-        share the transcript's messages (and, wrapped in a ``Conversation``, its tools) by
-        reference. Positions must be strictly increasing (``_select_ordinals`` enforces it)."""
+        ``positions`` index into this view's own sequence (0..len-1). Repeated and reordered
+        positions retain their matching message variants without copying or re-indexing the
+        source. Token-bounded chunks therefore share their selected occurrences by reference."""
 
-        return self._select_ordinals(self._ordinals[position] for position in positions)
+        return self._view_positions(positions)
 
     def assert_self_contained(self) -> None:
         """Reject a selection that is not a valid standalone OpenAI sequence.
 
         An empty selection has nothing to score; a tool-result message whose originating
-        assistant tool call is not also selected is an orphan no provider will accept. Either
-        fails here — before any builder/adapter/provider dispatch — rather than being widened
-        or scored as a malformed request. O(k) in the selection size (no message-text scan).
+        assistant tool call is not also selected is an orphan no provider will accept. Repeated
+        calls or results are invalid even when composition selected the same source turn more
+        than once. These cases fail here — before any builder/adapter/provider dispatch — rather
+        than being widened or scored as a malformed request. O(k) in the selection size (no
+        message-text scan).
 
         A ``split`` chunk is exempt from the orphan check: it is only ever a score input, and
         the score builders flatten it into evidence text rather than send it as a request."""
 
         if not self._ordinals:
             raise ValueError("message selection is empty; nothing to score")
-        if self._chunk:
-            return
+        selected_call_ids: set[str] = set()
+        selected_call_links: set[int] = set()
+        selected_response_ids: set[str] = set()
+        selected_response_links: set[int] = set()
         for message in self:
+            if isinstance(message, AssistantMessage):
+                for call in message.tool_calls:
+                    link = id(call)
+                    if call.id in selected_call_ids or link in selected_call_links:
+                        raise ValueError(
+                            f"message selection contains duplicate tool-call ID {call.id!r}"
+                        )
+                    selected_call_ids.add(call.id)
+                    selected_call_links.add(link)
+                continue
             if isinstance(message, ToolMessage):
                 call = message._call
-                if call is None or not self._contains_root_ordinal(call.message_index):
+                link = id(call) if call is not None else None
+                if (
+                    message.tool_call_id in selected_response_ids
+                    or link is not None
+                    and link in selected_response_links
+                ):
                     raise ValueError(
-                        "tool-result message selected without its originating assistant tool call"
+                        "message selection contains duplicate tool-result for tool-call ID "
+                        f"{message.tool_call_id!r}"
+                    )
+                selected_response_ids.add(message.tool_call_id)
+                if link is not None:
+                    selected_response_links.add(link)
+                if not self._chunk and (
+                    call is None
+                    or call.id not in selected_call_ids
+                    or link not in selected_call_links
+                ):
+                    raise ValueError(
+                        "tool-result message selected before its originating assistant tool call"
                     )
 
     @property
@@ -1511,9 +3344,9 @@ class Messages(Sequence[MessageType]):
         model_input=True,
     )
     def system_messages(self) -> Messages:
-        """System-role messages from the selected conversation, in source order."""
+        """System-role messages from this value, in its current order."""
 
-        return self._select_indexed_ordinals(self._root._ordinals_by_role.get("system", ()))
+        return self._select_role("system")
 
     @property
     @dsl_surface(
@@ -1525,9 +3358,9 @@ class Messages(Sequence[MessageType]):
         model_input=True,
     )
     def developer_messages(self) -> Messages:
-        """Developer-role messages from the selected conversation, in source order."""
+        """Developer-role messages from this value, in its current order."""
 
-        return self._select_indexed_ordinals(self._root._ordinals_by_role.get("developer", ()))
+        return self._select_role("developer")
 
     @property
     @dsl_surface(
@@ -1539,9 +3372,9 @@ class Messages(Sequence[MessageType]):
         model_input=True,
     )
     def user_messages(self) -> Messages:
-        """User-role messages from the selected conversation, in source order."""
+        """User-role messages from this value, in its current order."""
 
-        return self._select_indexed_ordinals(self._root._ordinals_by_role.get("user", ()))
+        return self._select_role("user")
 
     @property
     @dsl_surface(
@@ -1553,9 +3386,9 @@ class Messages(Sequence[MessageType]):
         model_input=True,
     )
     def assistant_messages(self) -> Messages:
-        """Assistant-role messages from the selected conversation, in source order."""
+        """Assistant-role messages from this value, in its current order."""
 
-        return self._select_indexed_ordinals(self._root._ordinals_by_role.get("assistant", ()))
+        return self._select_role("assistant")
 
     @property
     @dsl_surface(
@@ -1569,7 +3402,7 @@ class Messages(Sequence[MessageType]):
     def tool_responses(self) -> Messages:
         """Tool-result messages linked to assistant calls by ``tool_call_id``."""
 
-        return self._select_indexed_ordinals(self._root._ordinals_by_role.get("tool", ()))
+        return self._select_role("tool")
 
     @property
     @dsl_surface(
@@ -1589,9 +3422,36 @@ class Messages(Sequence[MessageType]):
             return list(self._root._all_calls)
         return [
             call
-            for call in self._root._all_calls
-            if self._contains_root_ordinal(call.message_index)
+            for message in self
+            if isinstance(message, AssistantMessage)
+            for call in message.tool_calls
         ]
+
+    def _name_counts(self, *, responses: bool = False) -> Mapping[str, int]:
+        """Compute a requested name aggregate within the canonical value's fault boundary."""
+
+        if responses:
+            self._root._read_call_names()
+        items = self.tool_responses if responses else self.tool_calls
+        counts: dict[str, int] = {}
+        for index, item in enumerate(items):
+            if index % 256 == 0:
+                _raise_if_combine_expired()
+            name = item.name
+            counts[name] = counts.get(name, 0) + 1
+        return MappingProxyType(counts)
+
+    def _read_call_names(self) -> None:
+        for call in self._root._unreadable_calls:
+            _raise_if_combine_expired()
+            if self._contains_root_ordinal(call.message_index):
+                raise InvalidInputError(call.fault)
+
+    def _read_response_names(self) -> None:
+        for response in self._root._unreadable_responses:
+            _raise_if_combine_expired()
+            if self._contains_root_ordinal(response.message_index):
+                _ = response.name
 
     @dsl_function(
         allowed_uses=(Use.CONDITION, Use.FLOW_OPERAND, Use.COMPREHENSION_BODY),
@@ -1605,8 +3465,13 @@ class Messages(Sequence[MessageType]):
 
         candidates = self._root._calls_by_name.get(name, ())
         if self._is_root_view():
-            return bool(candidates)
-        return any(self._contains_root_ordinal(call.message_index) for call in candidates)
+            found = bool(candidates)
+        else:
+            found = any(self._contains_root_ordinal(call.message_index) for call in candidates)
+        if found:
+            return True
+        self._read_call_names()
+        return False
 
     @dsl_function(
         allowed_uses=(Use.CONDITION, Use.FLOW_OPERAND, Use.COMPREHENSION_BODY),
@@ -1628,10 +3493,11 @@ class Messages(Sequence[MessageType]):
     def count_tool_calls(self, name: Annotated[str, DSLParameter(literal_only=True)]) -> int:
         """Count assistant calls to the tool with this exact name."""
 
+        self._read_call_names()
         candidates = self._root._calls_by_name.get(name, ())
         if self._is_root_view():
             return len(candidates)
-        return sum(self._contains_root_ordinal(call.message_index) for call in candidates)
+        return sum(call.name == name for call in self.tool_calls)
 
     @dsl_function(
         return_type="collection<tool_call>",
@@ -1647,10 +3513,11 @@ class Messages(Sequence[MessageType]):
         Use the result as a comprehension collection or count it.
         """
 
+        self._read_call_names()
         candidates = self._root._calls_by_name.get(name, ())
         if self._is_root_view():
             return list(candidates)
-        return [call for call in candidates if self._contains_root_ordinal(call.message_index)]
+        return [call for call in self.tool_calls if call.name == name]
 
     @dsl_function(
         return_type="collection<tool_response>",
@@ -1667,11 +3534,15 @@ class Messages(Sequence[MessageType]):
         results are excluded.
         """
 
+        # Canonical result-by-name lookup first resolves the root's call names,
+        # even when this view contains no result for an unreadable call.
+        self._root._read_call_names()
+        self._read_response_names()
         candidates = self._root._responses_by_name.get(name, ())
         if self._is_root_view():
             return list(candidates)
         return [
-            message for message in candidates if self._contains_root_ordinal(message.message_index)
+            message for message in self if isinstance(message, ToolMessage) and message.name == name
         ]
 
     @dsl_function(
@@ -1752,10 +3623,12 @@ class Messages(Sequence[MessageType]):
         ],
         content: str,
     ) -> Messages:
-        """Append one text message to a model input created with ``message(...)``.
+        """Append one allowlisted text message to an immutable model input.
 
-        Use this only after a model-input value, for example
+        In rules, use this after a ``message(...)`` constructor, for example
         ``message("user", "hello").add_message("assistant", "hi")``.
+        Python integrations may also append to a source selection; its source messages retain
+        identity and the new message has separate scan-local identity with unmapped text.
 
         Internal:
 
@@ -1765,26 +3638,108 @@ class Messages(Sequence[MessageType]):
         The prior implementation round-tripped through ``to_openai_messages()``/``from_openai()``,
         which re-validated and recreated every object; this does not."""
 
-        if self._root is not self or self._ordinals != tuple(range(len(self._items))):
-            raise ValueError("add_message() requires a root Messages collection")
-        if not isinstance(role, str) or role not in {"system", "developer", "user", "assistant"}:
-            raise ValueError("add_message() role must be system, developer, user, or assistant")
-        if not isinstance(content, str):
-            raise TypeError("add_message() content must be a string")
-        message_class: type[MessageType] = {
-            "system": SystemMessage,
-            "developer": DeveloperMessage,
-            "user": UserMessage,
-            "assistant": AssistantMessage,
-        }[role]
-        new_message = message_class.model_validate({"role": role, "content": content}, strict=True)
-        object.__setattr__(new_message, "_message_index", len(self._items))
-        return self._from_items(
-            (*self._items, new_message),
+        return self._add_synthetic_message(role, content, identity=object())
+
+    def _add_synthetic_message(
+        self,
+        role: str,
+        content: str,
+        *,
+        identity: object,
+        provenance: tuple[ProvenanceSegment, ...] | None = None,
+    ) -> Messages:
+        """Append one validated synthetic message with private scan-local identity."""
+
+        return self._add_synthetic_messages(((role, content, identity, provenance),))
+
+    def _empty_constructor_context(self) -> Messages:
+        """Keep source provenance for constructed text without copying source indices."""
+
+        root = Messages()
+        object.__setattr__(root, "_source_root", self._root._source_root)
+        object.__setattr__(root, "_max_nesting_depth", self._root._max_nesting_depth)
+        return root
+
+    def _add_synthetic_messages(
+        self,
+        specifications: tuple[
+            tuple[
+                str,
+                str,
+                object,
+                tuple[ProvenanceSegment, ...] | None,
+            ],
+            ...,
+        ],
+    ) -> Messages:
+        """Append one bounded constructor batch while rebuilding aggregate indices once."""
+
+        if not specifications:
+            return self
+        existing = [
+            message for message in self._root._items if message._synthetic_identity is not None
+        ]
+        if len(existing) + len(specifications) > _MAX_SYNTHETIC_MESSAGES:
+            raise ValueError(f"constructed input exceeds {_MAX_SYNTHETIC_MESSAGES} messages")
+        total_characters = sum(len(message.content) for message in existing)
+        total_bytes = sum(_validate_synthetic_text(message.content) for message in existing)
+        additions: list[MessageType] = []
+        for role, content, identity, provenance in specifications:
+            if not isinstance(role, str) or role not in {
+                "system",
+                "developer",
+                "user",
+                "assistant",
+            }:
+                raise ValueError("add_message() role must be system, developer, user, or assistant")
+            if not isinstance(content, str):
+                raise TypeError("add_message() content must be a string")
+            if identity is None:
+                raise ValueError("constructed message identity must not be null")
+            total_characters += len(content)
+            total_bytes += _validate_synthetic_text(content)
+            if total_characters > _MAX_SYNTHETIC_TEXT_CHARACTERS:
+                raise ValueError(
+                    f"constructed input text exceeds {_MAX_SYNTHETIC_TEXT_CHARACTERS} characters"
+                )
+            if total_bytes > _MAX_SYNTHETIC_TEXT_BYTES:
+                raise ValueError(
+                    f"constructed input text exceeds {_MAX_SYNTHETIC_TEXT_BYTES} UTF-8 bytes"
+                )
+            message_class: type[MessageType] = {
+                "system": SystemMessage,
+                "developer": DeveloperMessage,
+                "user": UserMessage,
+                "assistant": AssistantMessage,
+            }[role]
+            new_message = message_class.model_validate(
+                {"role": role, "content": content},
+                strict=True,
+            )
+            object.__setattr__(
+                new_message,
+                "_message_index",
+                len(self._root._items) + len(additions),
+            )
+            object.__setattr__(new_message, "_synthetic_identity", identity)
+            if provenance is None:
+                provenance = (ProvenanceSegment(0, len(content), (), "whole"),) if content else ()
+            object.__setattr__(new_message, "_provenance", provenance)
+            additions.append(new_message)
+        root = self._from_items(
+            (*self._root._items, *additions),
             self._root._tool_call_types,
             self._root._max_nesting_depth,
-            (*self._root._origins, None),
+            (*self._root._origins, *((None,) * len(additions))),
+            source_root=self._root._source_root,
         )
+        result = root._view_ordinals(
+            (*self._ordinals, *(message.message_index for message in additions))
+        )
+        object.__setattr__(result, "_segments", self._segments)
+        object.__setattr__(result, "_position_variants", self._position_variants)
+        object.__setattr__(result, "_chunk", self._chunk)
+        return result
 
     @classmethod
     def message_parts(cls, role: str, texts: Sequence[str], origin: Origin) -> Messages:

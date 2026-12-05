@@ -132,3 +132,62 @@ def test_materialized_span_union_checks_the_combined_size(enforce):
     else:
         assert result.is_complete
         assert result.rule_matches == ["Read"]
+
+
+@pytest.mark.parametrize("restored", [False, True])
+@pytest.mark.parametrize(
+    "selection",
+    [
+        'messages.transform("clean")',
+        'messages.transform("clean")[0].content',
+        'messages + messages.transform("clean")',
+        'messages.transform("clean") + messages',
+    ],
+)
+def test_pattern_spans_read_transformed_message_provenance(tmp_path, restored, selection):
+    config = QuarryConfig.from_mapping(
+        {
+            "config_version": 2,
+            "transforms": {"clean": {"operations": [{"op": "strip"}]}},
+        },
+        tmp_path,
+        require_rules=False,
+    )
+    rule = f"""rule "Read"
+strings:
+    $match = "^hello$" regex
+condition:
+    len($match.spans({selection})) == 1
+"""
+    policy = compile_policy(rule, runtime_config=config)
+    if restored:
+        policy = load_compiled_policy(policy.to_bytes(), runtime_config=config)
+    result = policy.scan({"messages": [{"role": "user", "content": " hello "}]}, explain=True)
+    assert result.is_complete, result.evaluation_errors
+    assert result.rule_matches == ["Read"]
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_transformed_view_contains_only_retained_original_text(tmp_path, restored):
+    config = QuarryConfig.from_mapping(
+        {
+            "config_version": 2,
+            "transforms": {"clean": {"operations": [{"op": "strip"}]}},
+        },
+        tmp_path,
+        require_rules=False,
+    )
+    rule = """rule "Read"
+strings:
+    $kept = "hello"
+    $removed = "^ " regex
+condition:
+    (any s in $kept.spans(messages) where s inside messages.transform("clean")) and
+    not (any s in $removed.spans(messages) where s inside messages.transform("clean"))
+"""
+    policy = compile_policy(rule, runtime_config=config)
+    if restored:
+        policy = load_compiled_policy(policy.to_bytes(), runtime_config=config)
+    result = policy.scan({"messages": [{"role": "user", "content": " hello "}]}, explain=True)
+    assert result.is_complete, result.evaluation_errors
+    assert result.rule_matches == ["Read"]

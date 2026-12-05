@@ -47,8 +47,10 @@ from quarry.dsl.functions import (
     unrequested_action,
 )
 from quarry.dsl.parser import DSLParser
+from quarry.engine.atoms import Cost
 from quarry.engine.compiler import compile_rule
 from quarry.engine.contracts import CompiledRuleArtifact, ScanRecord
+from quarry.engine.decision import artifact_parts, reads_all
 from quarry.engine.events import EvaluationInput, build_evaluation_input
 from quarry.engine.executor import evaluate_async
 from quarry.engine.extension_surfaces import EVENT_SURFACES, INPUT_TEXTS, STATIC_SURFACES
@@ -99,7 +101,6 @@ from quarry.safety.validator import (
     Severity,
     _validate_json_tree,
     validate_conversation,
-    validate_conversation_arguments,
     validate_conversation_top_level,
 )
 from quarry.telemetry import ModelUsageLedger, add_durations, elapsed_seconds, merge_model_usage
@@ -623,6 +624,7 @@ class DSLScanner:
                         for alias, model in self.config.models.items()
                         if model.complete is not None
                     },
+                    transforms=self.config.transforms,
                 )
             finally:
                 INPUT_TEXTS.reset(texts_token)
@@ -1174,16 +1176,22 @@ class DSLScanner:
                 )
 
     def _rule_grounds_external(self, rule_name: str) -> bool:
-        """Return whether a compiled rule invokes an external detector."""
+        """Return whether executable work may invoke an external service."""
 
         cached = self._external_rule_cache.get(rule_name)
         if cached is not None:
             return cached
-        artifact = self.compiled_rules.get(rule_name)
+        artifact = self.compiled_rules[rule_name]
         specs = getattr(artifact, "atom_specs", {}) or {}
+        # A retained tool-quantifier atom executes its body outside the root DFA. Follow
+        # derived parts recursively so nested body atoms participate in timeout selection.
+        retained = reads_all(artifact.dfa, artifact_parts(artifact))
         collect_plan = getattr(artifact, "collect_plan", None)
         result = any(
-            getattr(spec, "predicate", "") == "external" for spec in specs.values()
+            atom_id in retained
+            and getattr(spec, "predicate", "") == "external"
+            and getattr(spec, "cost", Cost.PURE).requires_external_service
+            for atom_id, spec in specs.items()
         ) or bool(collect_plan is not None and getattr(collect_plan, "has_external_work", False))
         self._external_rule_cache[rule_name] = result
         return result
@@ -1356,6 +1364,14 @@ class DSLScanner:
                 model_usage=model_usage.snapshot(),
             )
 
+        def preparation_timeout_result(error: QuarryTimeoutError) -> ScanResult:
+            partial = timeout_result()
+            partial.error = f"Input preparation timed out: {error}"
+            partial.error_category = ScanFailureCategory.TIMEOUT
+            if self.limits.fail_on_timeout:
+                raise error.with_scan_result(partial)
+            return partial
+
         selected_names = rules_subset if rules_subset is not None else set(self.compiled_rules)
         parameter_schema = tuple(
             spec
@@ -1387,6 +1403,8 @@ class DSLScanner:
                     parse_arguments=False,
                     max_nesting_depth=self.limits.max_nesting_depth,
                 )
+            except QuarryTimeoutError as exc:
+                return preparation_timeout_result(exc)
             except ConversationValidationError as exc:
                 message = str(exc)
                 return ScanResult(
@@ -1544,19 +1562,7 @@ class DSLScanner:
                 chat = {"messages": []}
                 total_size_preflight = None
         except QuarryTimeoutError as exc:
-            if self.limits.fail_on_timeout:
-                partial = timeout_result()
-                partial.error = f"Input preparation timed out: {exc}"
-                partial.error_category = ScanFailureCategory.TIMEOUT
-                exc.with_scan_result(partial)
-                raise
-            return ScanResult(
-                file_path=file_path,
-                rule_matches=[],
-                scan_time=elapsed_seconds(start_time),
-                error=f"Input preparation timed out: {exc}",
-                error_category=ScanFailureCategory.TIMEOUT,
-            )
+            return preparation_timeout_result(exc)
         except ConversationValidationError as exc:
             message = str(exc)
             return ScanResult(
@@ -1578,6 +1584,8 @@ class DSLScanner:
                 parameter_specs={spec.name: spec for spec in parameter_schema},
                 _total_size_preflight=total_size_preflight,
             )
+        except QuarryTimeoutError as exc:
+            return preparation_timeout_result(exc)
         except ConversationValidationError as exc:
             message = str(exc)
             return ScanResult(
@@ -1599,43 +1607,8 @@ class DSLScanner:
                 evaluation_errors={"conversation_preparation": diagnostic},
             )
 
-        if legacy_chat or chat_read:
-            try:
-                validate_conversation_arguments(context.conversation.messages)
-            except QuarryTimeoutError as exc:
-                if self.limits.fail_on_timeout:
-                    partial = timeout_result()
-                    partial.error = f"Tool argument validation timed out: {exc}"
-                    partial.error_category = ScanFailureCategory.TIMEOUT
-                    exc.with_scan_result(partial)
-                    raise
-                return ScanResult(
-                    file_path=file_path,
-                    rule_matches=[],
-                    scan_time=elapsed_seconds(start_time),
-                    error=f"Tool argument validation timed out: {exc}",
-                    error_category=ScanFailureCategory.TIMEOUT,
-                )
-            except ConversationValidationError as exc:
-                conversation_surfaces = chat_surfaces - {"tools"}
-                if legacy_chat or every_rule_reads(conversation_surfaces):
-                    message = str(exc)
-                    return ScanResult(
-                        file_path=file_path,
-                        rule_matches=[],
-                        scan_time=elapsed_seconds(start_time),
-                        error=f"Conversation validation error: {message}",
-                        validation_error=message,
-                    )
-                # Malformed chat cannot become a match, including for a name-only
-                # reader. Independent inputs and static tools keep their own state.
-                part_faults.update(dict.fromkeys(conversation_surfaces, exc))
-                context.conversation = Conversation(
-                    [],
-                    chat.get("tools"),
-                    tool_call_types=self.tool_call_types,
-                    max_nesting_depth=self.limits.max_nesting_depth,
-                )
+        # Argument JSON is decoded by a rule that reads named arguments. Raw wire types
+        # and request-size limits have already been checked above.
 
         try:
             wanted = {section: value for section, value in raw_sections.items() if section in read}
@@ -1687,19 +1660,7 @@ class DSLScanner:
                 validation_error=message,
             )
         except QuarryTimeoutError as exc:
-            if self.limits.fail_on_timeout:
-                partial = timeout_result()
-                partial.error = f"Input preparation timed out: {exc}"
-                partial.error_category = ScanFailureCategory.TIMEOUT
-                exc.with_scan_result(partial)
-                raise
-            return ScanResult(
-                file_path=file_path,
-                rule_matches=[],
-                scan_time=elapsed_seconds(start_time),
-                error=f"Input preparation timed out: {exc}",
-                error_category=ScanFailureCategory.TIMEOUT,
-            )
+            return preparation_timeout_result(exc)
         except Exception as exc:
             diagnostic = type(exc).__name__
             return ScanResult(
