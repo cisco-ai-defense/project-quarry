@@ -27,6 +27,7 @@ from hypothesis import HealthCheck
 from hypothesis import settings as hypothesis_settings
 
 from quarry.config import QuarryConfig
+from quarry.dsl import parser as dsl_parser
 from quarry.safety.limits import SafetyLimits
 from quarry.scanner import DSLScanner
 from quarry.sdk import QuarryGuard
@@ -39,6 +40,25 @@ _PROPERTY_CHECKS = {
 hypothesis_settings.register_profile("default", max_examples=150, **_PROPERTY_CHECKS)
 hypothesis_settings.register_profile("deep", max_examples=5000, **_PROPERTY_CHECKS)
 hypothesis_settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "default"))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def cache_dsl_grammar(tmp_path_factory):
+    # Lark can reuse its grammar analysis while giving each scanner a fresh parser.
+    # Each pytest worker creates its own cache from the checked-in grammar.
+    cache_path = str(tmp_path_factory.mktemp("lark-grammar") / "lalr.cache")
+    create_parser = dsl_parser.Lark
+
+    def cached_parser(grammar, **options):
+        parser = create_parser(grammar, cache=cache_path, **options)
+        if not hasattr(parser, "ignore_tokens"):
+            # Lark restores ignored tokens on the lexer config when loading the cache.
+            parser.ignore_tokens = parser.lexer_conf.ignore
+        return parser
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(dsl_parser, "Lark", cached_parser)
+        yield
 
 
 def rule_matches(rule_text: str, conversation: dict) -> bool:
