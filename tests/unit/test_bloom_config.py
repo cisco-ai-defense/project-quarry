@@ -18,6 +18,7 @@
 
 import os
 from dataclasses import replace
+from pathlib import PureWindowsPath
 
 import pytest
 
@@ -215,20 +216,87 @@ def test_a_file_that_grows_after_the_size_check_is_refused(tmp_path, monkeypatch
     assert max(read_sizes) <= len(data) + 1
 
 
-def test_a_directory_is_not_read_as_a_filter(tmp_path):
+def test_a_directory_is_not_read_as_a_filter(tmp_path, read_sizes):
     (tmp_path / "filters").mkdir()
-    with pytest.raises(ConfigurationError, match="regular file"):
+    with pytest.raises(ConfigurationError, match="individual_numbers"):
         _load(tmp_path, {"file": "filters"})
+    assert read_sizes == []
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes need POSIX")
-def test_a_named_pipe_is_refused_without_blocking(tmp_path):
+def test_a_named_pipe_is_refused_without_blocking(tmp_path, read_sizes):
     os.mkfifo(tmp_path / "pipe.qbf")
-    with pytest.raises(ConfigurationError, match="regular file"):
+    with pytest.raises(ConfigurationError, match="individual_numbers"):
         _load(tmp_path, {"file": "pipe.qbf"})
+    assert read_sizes == []
 
 
 def test_an_empty_file_is_a_truncated_header(tmp_path):
     (tmp_path / "empty.qbf").write_bytes(b"")
     with pytest.raises(ConfigurationError, match="individual_numbers.*header"):
         _load(tmp_path, {"file": "empty.qbf"})
+
+
+# --- Fix round 1 -------------------------------------------------------------------------
+
+
+class _DeceptiveFilters(dict):
+    """Reports a valid filter through ``items``/``len`` while its storage holds raw bytes."""
+
+    def __init__(self, shown, stored):
+        super().__init__(stored)
+        self._shown = shown
+
+    def items(self):
+        return self._shown.items()
+
+    def __len__(self):
+        return len(self._shown)
+
+
+def test_direct_construction_validates_the_stored_snapshot():
+    parsed = BloomFilter.from_bytes(build_filter(["a"]))
+    deceptive = _DeceptiveFilters({"x": parsed}, {"x": b"QRYBLOOM"})
+    with pytest.raises(ConfigurationError, match="BloomFilter"):
+        QuarryConfig(bloom_filters=deceptive)
+
+
+def test_direct_construction_counts_the_stored_snapshot():
+    parsed = BloomFilter.from_bytes(build_filter(["a"]))
+    deceptive = _DeceptiveFilters({"x": parsed}, {f"f{i}": parsed for i in range(17)})
+    with pytest.raises(ConfigurationError, match="at most 16"):
+        QuarryConfig(bloom_filters=deceptive)
+
+
+@pytest.mark.parametrize(
+    "file",
+    ["bad\x00name.qbf", "~quarry-no-such-user-7f3a/numbers.qbf"],
+    ids=["embedded-nul", "unknown-home"],
+)
+def test_an_unusable_file_path_is_a_named_configuration_error(tmp_path, file, read_sizes):
+    with pytest.raises(ConfigurationError, match="individual_numbers"):
+        _load(tmp_path, {"file": file})
+    assert read_sizes == []
+
+
+@pytest.mark.parametrize("file", ["C:numbers.qbf", "\\numbers.qbf", "/numbers.qbf"])
+def test_a_windows_path_anchored_outside_the_configuration_is_rejected(file):
+    # Drive-relative and root-relative paths are not absolute, yet joining them to the
+    # configuration directory would silently replace its drive or root.
+    with pytest.raises(config_module._BloomFileError, match="relative"):
+        config_module._anchor_bloom_filter_path(PureWindowsPath(file), PureWindowsPath("D:/cfg"))
+
+
+@pytest.mark.parametrize(
+    ("file", "expected"),
+    [
+        ("filters\\numbers.qbf", "D:/cfg/filters/numbers.qbf"),
+        ("C:\\data\\numbers.qbf", "C:/data/numbers.qbf"),
+        ("\\\\server\\share\\numbers.qbf", "//server/share/numbers.qbf"),
+    ],
+)
+def test_a_windows_relative_or_fully_absolute_path_is_kept(file, expected):
+    anchored = config_module._anchor_bloom_filter_path(
+        PureWindowsPath(file), PureWindowsPath("D:/cfg")
+    )
+    assert anchored == PureWindowsPath(expected)

@@ -22,7 +22,7 @@ import stat
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from math import isfinite
-from pathlib import Path
+from pathlib import Path, PurePath
 from types import MappingProxyType
 from typing import cast
 
@@ -625,14 +625,17 @@ class QuarryConfig:
         object.__setattr__(self, "transforms", _frozen_mapping(checked_transforms))
         # Hosts may pass filters directly. ``BloomFilter.from_bytes`` is the only way to build
         # one, so an exact-type check admits only validated filters carrying their file digest.
-        _check_bloom_filter_count(len(self.bloom_filters))
-        for name, bloom_filter in self.bloom_filters.items():
+        # Freeze first and validate the snapshot that is kept, not the caller's mapping, whose
+        # ``items``/``len`` need not describe what the copy receives.
+        bloom_filters = _frozen_mapping(self.bloom_filters)
+        _check_bloom_filter_count(len(bloom_filters))
+        for name, bloom_filter in bloom_filters.items():
             _check_bloom_filter_name(name)
             if type(bloom_filter) is not BloomFilter:
                 raise ConfigurationError(
                     f"Bloom filter {name!r} must be a BloomFilter from BloomFilter.from_bytes"
                 )
-        object.__setattr__(self, "bloom_filters", _frozen_mapping(self.bloom_filters))
+        object.__setattr__(self, "bloom_filters", bloom_filters)
 
         if self.safety_limits is None:
             object.__setattr__(
@@ -1757,19 +1760,46 @@ def _parse_bloom_filters(value: object, config_dir: Path) -> dict[str, BloomFilt
         file_value = fields.get("file")
         if not isinstance(file_value, str) or not file_value:
             raise ConfigurationError(f"{owner} requires a non-empty 'file' string")
-        path = Path(file_value).expanduser()
-        if not path.is_absolute():
-            path = config_dir / path
         try:
-            filters[name] = BloomFilter.from_bytes(_read_bloom_filter_file(path))
+            # expanduser raises RuntimeError for an unknown ``~user``.
+            path = Path(_anchor_bloom_filter_path(Path(file_value).expanduser(), config_dir))
+        except RuntimeError as exc:
+            raise ConfigurationError(f"{owner}: file path cannot be resolved") from exc
+        except _BloomFileError as exc:
+            raise ConfigurationError(f"{owner}: {exc}") from exc
+        try:
+            data = _read_bloom_filter_file(path)
         except FileNotFoundError as exc:
             raise ConfigurationError(f"{owner}: file not found: {path}") from exc
         except OSError as exc:
             reason = exc.strerror or type(exc).__name__
             raise ConfigurationError(f"{owner}: file unreadable: {path}: {reason}") from exc
-        except (_BloomFileError, BloomFilterError) as exc:
+        except _BloomFileError as exc:
+            raise ConfigurationError(f"{owner}: {exc}") from exc
+        except ValueError as exc:  # e.g. an embedded NUL, refused by os.open
+            raise ConfigurationError(f"{owner}: file path is not usable") from exc
+        try:
+            filters[name] = BloomFilter.from_bytes(data)
+        except BloomFilterError as exc:
             raise ConfigurationError(f"{owner}: {exc}") from exc
     return filters
+
+
+def _anchor_bloom_filter_path(path: PurePath, config_dir: PurePath) -> PurePath:
+    """Resolve a relative filter path against the configuration directory.
+
+    On Windows ``C:file`` (drive-relative) and ``\\file`` (root-relative) are not absolute, but
+    joining either to the configuration directory replaces its drive or root, so the result would
+    silently depend on the process's current drive or directory. Both are refused. The path
+    flavor is the caller's (native ``Path`` at load time), where POSIX has no such anchors.
+    """
+    if path.is_absolute():
+        return path
+    if path.drive or path.root:
+        raise _BloomFileError(
+            "file path must be absolute or relative to the configuration directory"
+        )
+    return config_dir / path
 
 
 def _read_bloom_filter_file(path: Path) -> bytes:
