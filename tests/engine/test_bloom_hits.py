@@ -551,3 +551,65 @@ def test_non_bloom_rules_keep_their_excerpts():
     rule = RULE.replace(CALL, 'all m in user_messages where m.content contains "0000"')
     result = scanner(rule).scan_data(history(A, B), enable_explain=True)
     assert result.rule_matches == ["Numbers"] and A in _exposed(result)
+
+
+# Structural siblings: they read no content, so in a rule with a Bloom count the support and
+# atom evidence they produce must not quote the candidate-bearing messages.
+STRUCTURAL = [
+    f'{CALL} and (all m in messages where m.role == "user")',
+    f'{CALL} and (any m in messages where m.role == "user")',
+    f'{CALL} and (any m in messages[-1:] where m.role == "user")',
+]
+
+
+def _reloaded(rule):
+    runtime = QuarryConfig(
+        config_version=2,
+        bloom_filters={"individual_numbers": BloomFilter.from_bytes(FILTER)},
+    )
+    from quarry.policy_serialization import load_compiled_policy
+
+    compiled = compile_policy(rule, runtime_config=runtime)
+    return compiled, load_compiled_policy(compiled.to_bytes(), runtime_config=runtime)
+
+
+@pytest.mark.parametrize("condition", STRUCTURAL)
+@pytest.mark.parametrize("explain", [True, "support"])
+def test_a_structural_sibling_cites_support_without_quoting_it(condition, explain):
+    rule = RULE.replace(CALL, condition)
+    conversation = history(A, B, C)  # each message is only a candidate
+    compiled, reloaded = _reloaded(rule)
+    results = [scanner(rule).scan_data(conversation, enable_explain=explain)]
+    for policy in (compiled, reloaded):
+        results += asyncio.run(
+            policy.scan_many_async(
+                [conversation], explain=explain, record_traces=True, decision_paths=True
+            )
+        )
+    for result in results:
+        assert result.rule_matches == ["Numbers"]
+        assert not any(c in _exposed(result) for c in (A, B, C)), condition
+        (evidence,) = result.explanations
+        steps = evidence.to_dict()["witness"]
+        assert steps, "support positions are still cited"
+        for step in steps:
+            assert step["role"] == "user" and "messages[" in step["path"]
+            assert step.get("excerpt") is None
+
+
+def test_an_explicit_content_test_beside_the_count_keeps_its_excerpt():
+    rule = RULE.replace(CALL, f'{CALL} and user_said("000000000003")')
+    result = scanner(rule).scan_data(history(A, B, C), enable_explain=True)
+    (evidence,) = result.explanations
+    payload = evidence.to_dict()
+    excerpts = [e["excerpt"] for atom in payload["atoms"] for e in atom["excerpts"]]
+    assert C in excerpts  # the content test's own field excerpt is unchanged
+    assert all(step.get("excerpt") is None for step in payload["witness"])
+
+
+@pytest.mark.parametrize("explain", [True, "support"])
+def test_non_bloom_witnesses_keep_their_excerpts(explain):
+    rule = RULE.replace(CALL, 'all m in messages where m.role == "user"')
+    result = scanner(rule).scan_data(history(A, B), enable_explain=explain)
+    (evidence,) = result.explanations
+    assert [step["excerpt"] for step in evidence.to_dict()["witness"]] == [A, B]
