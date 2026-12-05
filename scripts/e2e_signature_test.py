@@ -357,13 +357,14 @@ def check_manifest(reporter: Reporter) -> None:
         ),
     )
 
+    parser = DSLParser()
     compile_errors = []
     for name in manifest["rules"]:
         try:
             if (config := _declared_inputs_config(root / name)) is not None:
                 DSLScanner(replace(config, quarry_rules_paths=(root / name,)))
                 continue
-            compiled = compile_rule(DSLParser().parse((root / name).read_text()))
+            compiled = compile_rule(parser.parse((root / name).read_text()))
             if not compiled.ok:
                 compile_errors.append(
                     (name, [item.message for item in compiled.diagnostics.errors])
@@ -482,12 +483,11 @@ def check_general_scanner(reporter: Reporter) -> None:
             quarry_rules_paths=template.quarry_rules_paths,
         )
         scanner = DSLScanner(config=config, model_inference_backend=_model_backend(config))
+        parser = DSLParser()
         excluded_files = [*POLICY_RULES_DIR.glob("*.rule"), *LEGACY_RULES_DIR.glob("*.rule")]
-        excluded_names = {DSLParser().parse(path.read_text()).name for path in excluded_files}
+        excluded_names = {parser.parse(path.read_text()).name for path in excluded_files}
         loaded_names = set(scanner.loaded_rules)
-        expected_names = {
-            DSLParser().parse(path.read_text()).name for path in RULES_DIR.glob("*.rule")
-        }
+        expected_names = {parser.parse(path.read_text()).name for path in RULES_DIR.glob("*.rule")}
         reporter.record(
             loaded_names == expected_names,
             "general scanner loads every shared rule",
