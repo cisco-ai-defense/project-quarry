@@ -112,6 +112,7 @@ def _policy_identity(
     evidence_key: bytes,
     inputs: Mapping[str, str] | None = None,
     adapters: Mapping[str, str] | None = None,
+    bloom_filters: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
     """Build the stable identity assigned once when source is compiled."""
 
@@ -143,6 +144,8 @@ def _policy_identity(
         identity["inputs"] = dict(inputs)
     if adapters:
         identity["adapters"] = dict(adapters)
+    if bloom_filters:
+        identity["bloom_filters"] = dict(bloom_filters)
     return identity
 
 
@@ -239,6 +242,10 @@ class CompiledPolicy:
     _adapter_hashes: Mapping[str, str] = field(
         default_factory=lambda: MappingProxyType({}), repr=False, compare=False
     )
+    # SHA-256 of each Bloom filter file the rule reads, by name. The bits are never kept here.
+    _bloom_filter_hashes: Mapping[str, str] = field(
+        default_factory=lambda: MappingProxyType({}), repr=False, compare=False
+    )
     _evidence_key: bytes = field(
         default_factory=lambda: secrets.token_bytes(32), repr=False, compare=False
     )
@@ -287,6 +294,10 @@ class CompiledPolicy:
             for name, configuration in model_configuration.items()
         }
         input_hashes, adapter_hashes = _referenced_input_hashes(scanner, artifact)
+        bloom_filter_hashes = {
+            name: scanner.config.bloom_filters[name].sha256
+            for name in sorted(scanner.resource_requirements.get("bloom_filters", set()))
+        }
         digest = _canonical_sha256(
             _policy_identity(
                 source_sha256=source_sha256,
@@ -299,6 +310,7 @@ class CompiledPolicy:
                 evidence_key=key,
                 inputs=input_hashes,
                 adapters=adapter_hashes,
+                bloom_filters=bloom_filter_hashes,
             )
         )
         return cls(
@@ -312,6 +324,7 @@ class CompiledPolicy:
             _model_hashes=MappingProxyType(model_hashes),
             _input_hashes=MappingProxyType(input_hashes),
             _adapter_hashes=MappingProxyType(adapter_hashes),
+            _bloom_filter_hashes=MappingProxyType(bloom_filter_hashes),
             _evidence_key=key,
         )
 

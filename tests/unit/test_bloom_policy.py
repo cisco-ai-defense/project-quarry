@@ -1,0 +1,233 @@
+# Copyright 2026 Cisco Systems, Inc. and its affiliates
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Compiled policies pin the Bloom filters they read by digest and never embed them."""
+
+import asyncio
+import hashlib
+from pathlib import Path
+
+import orjson
+import pytest
+
+from quarry.config import QuarryConfig
+from quarry.policy import compile_policy
+from quarry.policy_serialization import load_compiled_policy
+from quarry.types.bloom import BloomFilter
+from tests.unit.bloom_reference import build_filter
+
+RULE = r"""rule "Numbers"
+strings:
+    $candidate = "\b[0-9]{12}\b" regex
+condition:
+    bloom_hits_at_least(messages, $candidate, "individual_numbers", 3)
+"""
+A, B, C, D = "000000000001", "000000000002", "000000000003", "000000000004"
+FILTER = build_filter([A, B, C, D])
+OTHER = build_filter(["unrelated"])
+KEY = b"k" * 32
+BASELINE = Path(__file__).resolve().parents[1] / "fixtures/policies/legacy-baseline-policy.json"
+
+
+def history(*turns):
+    return {"messages": [{"role": "user", "content": text} for text in turns]}
+
+
+def _runtime(data=FILTER, **others):
+    filters = {"individual_numbers": BloomFilter.from_bytes(data)}
+    filters.update({name: BloomFilter.from_bytes(raw) for name, raw in others.items()})
+    return QuarryConfig(config_version=2, bloom_filters=filters)
+
+
+def _document(rule=RULE, **kwargs):
+    return orjson.loads(compile_policy(rule, runtime_config=_runtime(**kwargs)).to_bytes())
+
+
+def test_a_policy_round_trips_and_keeps_its_verdicts():
+    policy = compile_policy(RULE, runtime_config=_runtime())
+    encoded = policy.to_bytes()
+    document = orjson.loads(encoded)
+    assert document["bloom_filters"] == {"individual_numbers": hashlib.sha256(FILTER).hexdigest()}
+    assert FILTER[20:].hex() not in encoded.hex()  # bits are not embedded
+    loaded = load_compiled_policy(encoded, runtime_config=_runtime())
+    assert loaded.to_bytes() == encoded and loaded.policy_digest == policy.policy_digest
+    for conversation, expected in ((history(A, B, C), ["Numbers"]), (history(A, B, A), [])):
+        for candidate in (policy, loaded):
+            result = candidate.scan(conversation)
+            result.raise_for_status()
+            assert result.rule_matches == expected
+    assert asyncio.run(loaded.scan_async(history(A, B, C))).rule_matches == ["Numbers"]
+
+
+def test_only_the_filters_the_rule_reads_are_pinned():
+    encoded = compile_policy(RULE, runtime_config=_runtime(other=OTHER)).to_bytes()
+    assert set(orjson.loads(encoded)["bloom_filters"]) == {"individual_numbers"}
+    assert OTHER[20:].hex() not in encoded.hex()
+    # An unrelated filter may be absent, added or changed at load time.
+    for runtime in (_runtime(), _runtime(other=build_filter(["changed"]))):
+        assert load_compiled_policy(encoded, runtime_config=runtime).to_bytes() == encoded
+
+
+def test_load_rejects_a_runtime_without_the_filter():
+    encoded = compile_policy(RULE, runtime_config=_runtime()).to_bytes()
+    with pytest.raises(ValueError, match="individual_numbers"):
+        load_compiled_policy(encoded, runtime_config=QuarryConfig(config_version=2))
+    with pytest.raises(ValueError, match="individual_numbers"):
+        load_compiled_policy(encoded)
+
+
+def test_load_rejects_a_filter_whose_bytes_changed():
+    encoded = compile_policy(RULE, runtime_config=_runtime()).to_bytes()
+    with pytest.raises(ValueError, match="individual_numbers"):
+        load_compiled_policy(encoded, runtime_config=_runtime(build_filter([A, B, C])))
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda d: d.pop("bloom_filters"),
+        lambda d: d.update(bloom_filters={}),
+        lambda d: d.update(bloom_filters=[]),
+        lambda d: d["bloom_filters"].update(extra="0" * 64),
+        lambda d: d["bloom_filters"].update(individual_numbers="not-a-digest"),
+        lambda d: d["bloom_filters"].update(individual_numbers="A" * 64),
+        lambda d: d["bloom_filters"].update(individual_numbers=7),
+    ],
+    ids=["missing", "empty", "array", "extra", "short", "uppercase", "number"],
+)
+def test_load_rejects_an_inconsistent_filter_record(edit):
+    document = _document()
+    edit(document)
+    with pytest.raises(ValueError):
+        load_compiled_policy(orjson.dumps(document), runtime_config=_runtime())
+
+
+def test_load_rejects_a_filter_record_on_a_policy_that_reads_none():
+    document = orjson.loads(
+        compile_policy('rule "G"\ncondition:\n    user_said("hello")\n').to_bytes()
+    )
+    document["bloom_filters"] = {"individual_numbers": hashlib.sha256(FILTER).hexdigest()}
+    with pytest.raises(ValueError, match="Bloom"):
+        load_compiled_policy(orjson.dumps(document), runtime_config=_runtime())
+
+
+def _bloom_atom(document):
+    (atom,) = document["rule"]["artifact"]["atom_specs"]
+    assert atom["predicate"] == "bloom_hits"
+    return atom
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda a: a.update(op="<"),
+        lambda a: a.update(number=0.0),
+        lambda a: a.update(number=2.5),
+        lambda a: a.update(number=10001.0),
+        lambda a: a.update(number=None),
+        lambda a: a.update(patterns=[]),
+        lambda a: a.update(patterns=["[0-9]+", "[a-z]+"]),
+        lambda a: a.update(selector="tool_calls"),
+        lambda a: a.update(domain="event"),
+        lambda a: a.update(value_expr_key="bloom:"),
+        lambda a: a.update(value_expr_key="field:content"),
+        lambda a: a.update(evidence_policy="span"),
+        lambda a: a["string_semantics"].update(case_insensitive=True),
+        lambda a: a["string_semantics"].update(is_regex=False),
+        lambda a: a.update(cost="llm"),
+    ],
+    ids=[
+        "op",
+        "zero",
+        "fraction",
+        "too-large",
+        "no-number",
+        "no-pattern",
+        "two-patterns",
+        "tool-calls",
+        "event-domain",
+        "empty-name",
+        "not-bloom-key",
+        "span-evidence",
+        "nocase",
+        "not-regex",
+        "llm-cost",
+    ],
+)
+def test_load_rejects_a_bloom_atom_the_compiler_cannot_produce(edit):
+    document = _document()
+    edit(_bloom_atom(document))
+    with pytest.raises(ValueError):
+        load_compiled_policy(orjson.dumps(document), runtime_config=_runtime())
+
+
+def test_load_rejects_a_bloom_atom_whose_pattern_re2_cannot_compile():
+    # Editing a wire pattern also changes its content-derived atom id, which the shape check
+    # rejects first, so check a consistently compiled artifact directly. Rule loading
+    # rejects this pattern; compile_rule alone does not validate regex.
+    from quarry.dsl.parser import DSLParser
+    from quarry.engine.compiler import compile_rule
+    from quarry.policy_serialization import _check_bloom_atoms
+
+    rule = RULE.replace(r"\b[0-9]{12}\b", "(?<=x)[0-9]+")
+    artifact = compile_rule(DSLParser().parse(rule)).artifact
+    with pytest.raises(ValueError, match="RE2"):
+        _check_bloom_atoms(artifact)
+    _check_bloom_atoms(compile_rule(DSLParser().parse(RULE)).artifact)
+
+
+def test_a_called_rule_pins_the_filter_it_reads():
+    source = (
+        RULE
+        + """rule "Caller"
+imports:
+    counted = "Numbers"
+condition:
+    counted(user_messages)
+"""
+    )
+    policy = compile_policy(source, entry_rule="Caller", runtime_config=_runtime(other=OTHER))
+    encoded = policy.to_bytes()
+    assert orjson.loads(encoded)["bloom_filters"] == {
+        "individual_numbers": hashlib.sha256(FILTER).hexdigest()
+    }
+    loaded = load_compiled_policy(encoded, runtime_config=_runtime())
+    assert loaded.scan(history(A, B, C)).rule_matches == ["Caller"]
+    with pytest.raises(ValueError, match="individual_numbers"):
+        load_compiled_policy(encoded, runtime_config=_runtime(build_filter([A])))
+
+
+def test_the_filter_identity_is_part_of_the_policy_digest():
+    first = compile_policy(RULE, runtime_config=_runtime(), evidence_key=KEY)
+    second = compile_policy(RULE, runtime_config=_runtime(build_filter([A])), evidence_key=KEY)
+    assert first.policy_digest != second.policy_digest
+    unrelated = compile_policy(RULE, runtime_config=_runtime(other=OTHER), evidence_key=KEY)
+    assert unrelated.policy_digest == first.policy_digest
+
+
+def test_a_policy_without_a_filter_is_unchanged():
+    encoded = compile_policy('rule "G"\ncondition:\n    user_said("hello")\n').to_bytes()
+    assert "bloom_filters" not in orjson.loads(encoded)
+
+
+def test_a_legacy_policy_keeps_its_bytes():
+    # Recorded at 42f22b7, before the Bloom filter wire key existed.
+    source = 'rule "Baseline Example"\ncondition:\n    user_said("example")\n'
+    expected = BASELINE.read_bytes()
+    for runtime in (None, _runtime(other=OTHER)):
+        policy = compile_policy(source, runtime_config=runtime, evidence_key=b"q" * 32)
+        assert policy.to_bytes() == expected
+    assert load_compiled_policy(expected).to_bytes() == expected
