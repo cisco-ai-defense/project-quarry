@@ -16,10 +16,13 @@
 
 """Tests for the versioned Bloom filter artifact."""
 
+import copy
+import dataclasses
 import struct
 
 import pytest
 
+import quarry.types.bloom as bloom_module
 from quarry.types.bloom import BloomFilter, BloomFilterError
 from tests.unit.bloom_reference import build_filter
 
@@ -86,3 +89,42 @@ def test_an_invalid_file_is_rejected(data, message):
 def test_a_non_bytes_value_is_rejected():
     with pytest.raises(BloomFilterError):
         BloomFilter.from_bytes("QRYBLOOM")
+
+
+def test_a_filter_can_only_be_created_from_validated_bytes():
+    with pytest.raises(TypeError):
+        BloomFilter(hash_count=0, bit_count=7, bits=b"", sha256="unrelated")
+    with pytest.raises(TypeError):
+        BloomFilter(4, 256, bytes(32), "0" * 64)
+
+
+def test_a_parsed_filter_cannot_be_rebuilt_with_a_foreign_digest():
+    parsed = BloomFilter.from_bytes(GOLDEN)
+    with pytest.raises(TypeError):
+        dataclasses.replace(parsed, sha256="0" * 64)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        parsed.sha256 = "0" * 64  # type: ignore[misc]
+
+
+def test_a_copied_filter_keeps_its_validated_state():
+    parsed = BloomFilter.from_bytes(GOLDEN)
+    for clone in (copy.copy(parsed), copy.deepcopy(parsed)):
+        assert clone == parsed
+        assert clone.sha256 == parsed.sha256
+        assert clone.contains("000000000001")
+
+
+def test_the_representation_omits_the_bit_array():
+    parsed = BloomFilter.from_bytes(GOLDEN)
+    text = repr(parsed)
+    assert "bits" not in text
+    assert repr(parsed.bits) not in text
+    assert parsed.sha256 in text
+
+
+def test_the_whole_file_size_limit_is_exact(monkeypatch):
+    monkeypatch.setattr(bloom_module, "MAX_BLOOM_FILTER_BYTES", len(GOLDEN))
+    assert BloomFilter.from_bytes(GOLDEN).bit_count == 256
+    monkeypatch.setattr(bloom_module, "MAX_BLOOM_FILTER_BYTES", len(GOLDEN) - 1)
+    with pytest.raises(BloomFilterError, match="exceeds the limit"):
+        BloomFilter.from_bytes(GOLDEN)

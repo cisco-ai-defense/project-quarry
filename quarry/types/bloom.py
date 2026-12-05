@@ -40,7 +40,7 @@ or candidate strings.
 """
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 BLOOM_MAGIC = b"QRYBLOOM"
 BLOOM_FORMAT_VERSION = 1
@@ -56,14 +56,21 @@ class BloomFilterError(ValueError):
     """A Bloom filter file is not a valid version 1 artifact."""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class BloomFilter:
-    """A validated, immutable Bloom filter loaded from a version 1 file."""
+    """A validated, immutable Bloom filter loaded from a version 1 file.
+
+    ``from_bytes`` is the only constructor, so every instance's fields were derived from one
+    validated file and ``sha256`` is that file's digest. The bit array is left out of ``repr``.
+    """
 
     hash_count: int
     bit_count: int
-    bits: bytes
+    bits: bytes = field(repr=False)
     sha256: str
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        raise TypeError("BloomFilter is created only by BloomFilter.from_bytes")
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "BloomFilter":
@@ -96,12 +103,12 @@ class BloomFilter:
             raise BloomFilterError(
                 f"Bloom filter length exceeds the limit of {MAX_BLOOM_FILTER_BYTES} bytes"
             )
-        return cls(
-            hash_count=hash_count,
-            bit_count=bit_count,
-            bits=data[BLOOM_HEADER_BYTES:],
-            sha256=hashlib.sha256(data).hexdigest(),
-        )
+        instance = object.__new__(cls)
+        object.__setattr__(instance, "hash_count", hash_count)
+        object.__setattr__(instance, "bit_count", bit_count)
+        object.__setattr__(instance, "bits", data[BLOOM_HEADER_BYTES:])
+        object.__setattr__(instance, "sha256", hashlib.sha256(data).hexdigest())
+        return instance
 
     def contains(self, candidate: str) -> bool:
         """Return whether ``candidate`` tests positive (all ``k`` layout bits set)."""
