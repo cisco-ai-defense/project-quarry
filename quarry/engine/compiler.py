@@ -1684,6 +1684,12 @@ class _Compiler:
         )
 
     @staticmethod
+    def _contains_conditional_value(node) -> bool:
+        """Return whether ``node`` chooses a typed value with ``if ... else``."""
+
+        return any(isinstance(current, ConditionalValue) for current in walk_condition_nodes(node))
+
+    @staticmethod
     def _reads_spans(node) -> bool:
         """A span operation is evaluated as an expression, including in a rule step."""
 
@@ -1704,12 +1710,6 @@ class _Compiler:
         if isinstance(node, FunctionCall):
             return node.name in {"_string_spans", "outermost", "union"}
         return isinstance(node, FilterComprehension) and _Compiler.lists_spans(node.collection)
-
-    @staticmethod
-    def _contains_conditional_value(node) -> bool:
-        """Return whether ``node`` chooses a typed value with ``if ... else``."""
-
-        return any(isinstance(current, ConditionalValue) for current in walk_condition_nodes(node))
 
     @staticmethod
     def _model_calls(node) -> tuple[ModelCall, ...]:

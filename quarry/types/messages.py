@@ -1418,6 +1418,31 @@ def _synthetic_key(message: Message) -> tuple[str, object] | None:
     return "instance", id(identity)
 
 
+def _reindex_input_provenance_steps(
+    message: Message,
+    old: int,
+    new: int,
+    meter: _CombineMeter,
+) -> Generator[None, None, None]:
+    """Rebase only a located projection's private message coordinates during grafting."""
+
+    if message._provenance is None:
+        return
+    segments = []
+    for segment in message._provenance:
+        yield from _charge_combine_steps(meter, "provenance_visits")
+        sources = []
+        parts = []
+        for target, values in ((sources, segment.sources), (parts, segment.parts)):
+            for value in values:
+                yield from _charge_combine_steps(meter, "provenance_visits")
+                if value.message_index != old:
+                    raise ValueError("input projection has foreign source provenance")
+                target.append(replace(value, message_index=new))
+        segments.append(replace(segment, sources=tuple(sources), parts=tuple(parts)))
+    object.__setattr__(message, "_provenance", tuple(segments))
+
+
 def _charge_combine_steps(
     meter: _CombineMeter,
     field: str,
@@ -1884,6 +1909,9 @@ class Messages(Sequence[MessageType]):
         object.__setattr__(root, "_tool_call_types", MappingProxyType(registry))
         object.__setattr__(root, "_origins", (None,) * len(items) if origins is None else origins)
         object.__setattr__(root, "_source_root", source_root)
+        object.__setattr__(root, "_origins", (None,) * len(items) if origins is None else origins)
+        if len(root._origins) != len(items):
+            raise ValueError("every message must have one origin slot")
         cls._build_indices(root, max_nesting_depth)
         return root
 
@@ -2459,6 +2487,7 @@ class Messages(Sequence[MessageType]):
             yield
             clone = call.model_copy()
             object.__setattr__(clone, "_arguments_cache", None)
+            object.__setattr__(clone, "_argument_source", None)
             object.__setattr__(clone, "_response", None)
             call_clones[slot] = clone
         response_clones: dict[int, ToolMessage] = {}
@@ -2525,6 +2554,7 @@ class Messages(Sequence[MessageType]):
         if source_root is not None and len(source_root._items) > _MAX_COMBINED_MESSAGES:
             raise ValueError(f"combined message source exceeds {_MAX_COMBINED_MESSAGES} messages")
         items: list[MessageType] = []
+        origins: list[Origin | None] = []
         if source_root is not None:
             for canonical in source_root._items:
                 yield from _charge_combine_steps(
@@ -2532,10 +2562,12 @@ class Messages(Sequence[MessageType]):
                     "canonical_message_visits",
                 )
                 items.append(canonical)
+                origins.append(source_root._origins[len(origins)])
         registry = source_root._tool_call_types if source_root is not None else MappingProxyType({})
         nesting = source_root._max_nesting_depth if source_root is not None else 100
         synthetic_ordinals: dict[tuple[str, object], int] = {}
         synthetic_sources: dict[tuple[str, object], MessageType] = {}
+        constructed_count = 0
         specifications: list[tuple[Messages, tuple[int, ...], list[MessageType]]] = []
 
         for part in parts:
@@ -2577,11 +2609,13 @@ class Messages(Sequence[MessageType]):
                         ):
                             raise ValueError("constructed identity has different content variants")
                     if mapped < 0:
-                        if len(synthetic_ordinals) >= _MAX_SYNTHETIC_MESSAGES:
-                            raise ValueError(
-                                "combined input exceeds "
-                                f"{_MAX_SYNTHETIC_MESSAGES} constructed messages"
-                            )
+                        if part._root._origins[ordinal] is None:
+                            if constructed_count >= _MAX_SYNTHETIC_MESSAGES:
+                                raise ValueError(
+                                    "combined input exceeds "
+                                    f"{_MAX_SYNTHETIC_MESSAGES} constructed messages"
+                                )
+                            constructed_count += 1
                         if len(items) >= _MAX_COMBINED_MESSAGES:
                             raise ValueError(
                                 "combined message selection exceeds "
@@ -2602,9 +2636,17 @@ class Messages(Sequence[MessageType]):
                         clone = canonical.model_copy()
                         object.__setattr__(clone, "_message_index", len(items))
                         mapped = len(items)
+                        if part._root._origins[ordinal] is not None:
+                            yield from _reindex_input_provenance_steps(
+                                clone,
+                                ordinal,
+                                mapped,
+                                meter,
+                            )
                         synthetic_ordinals[key] = mapped
                         synthetic_sources[key] = canonical
                         items.append(clone)
+                        origins.append(part._root._origins[ordinal])
                 mapped_ordinals.append(mapped)
                 piece = selected
                 reanchor = (
@@ -2616,6 +2658,8 @@ class Messages(Sequence[MessageType]):
                     yield from _charge_combine_steps(meter, "message_clone_visits")
                     piece = piece.model_copy()
                     object.__setattr__(piece, "_message_index", mapped)
+                    if part._root._origins[ordinal] is not None:
+                        yield from _reindex_input_provenance_steps(piece, ordinal, mapped, meter)
                     if reanchor:
                         object.__setattr__(piece, "_rewrite_source", items[mapped])
                 mapped_items.append(piece)
@@ -2626,6 +2670,7 @@ class Messages(Sequence[MessageType]):
             registry,
             nesting,
             source_root=source_root,
+            origins=tuple(origins),
         )
         normalized = []
         for original, ordinals, variants in specifications:
@@ -2795,10 +2840,12 @@ class Messages(Sequence[MessageType]):
                         if meter.record("provenance_visits") and meter.checkpoint():
                             yield
                         synthetic_source = _synthetic_key(message) is not None
+                        input_projection = root._origins[ordinal] is not None
                         if (
-                            not synthetic_source
+                            (not synthetic_source or input_projection)
                             and source.message_index != ordinal
                             or synthetic_source
+                            and not input_projection
                             and (
                                 root._source_root is None
                                 or source.message_index >= len(root._source_root._items)
@@ -2914,6 +2961,7 @@ class Messages(Sequence[MessageType]):
                     yield
                 clone = call.model_copy()
                 object.__setattr__(clone, "_arguments_cache", None)
+                object.__setattr__(clone, "_argument_source", None)
                 object.__setattr__(clone, "_response", None)
                 object.__setattr__(clone, "_message_index", ordinal)
                 call_clones[slot] = clone
@@ -3225,6 +3273,25 @@ class Messages(Sequence[MessageType]):
         ):
             raise ValueError("extract() context bounds must be non-negative integers")
         if span.source is not None:
+            if (
+                isinstance(span._view, Message)
+                and span._view_start is not None
+                and span._view_end is not None
+            ):
+                selected = next(
+                    (
+                        message
+                        for message in self
+                        if message is span._view or _same_message_variant(message, span._view)
+                    ),
+                    None,
+                )
+                if selected is not None:
+                    return selected.content[
+                        max(0, span._view_start - left) : min(
+                            len(selected.content), span._view_end + right
+                        )
+                    ]
             return _input_span_text(span, left, right)
         if isinstance(span._source, ToolCall):
             call = span._source
@@ -3366,12 +3433,23 @@ class Messages(Sequence[MessageType]):
         message = self._span_message(span, require_bound=False)
         origin = self._root._origins[ordinal]
         if origin is not None:
-            from quarry.types.origins import SourceText
+            from quarry.types.origins import SourceText, message_origin
 
-            mapped = SourceText(message.content, origin, span.message_index).span(
-                span.start, span.end
+            assert span._view_start is not None and span._view_end is not None
+            mapped = SourceText(selected.content, message_origin(selected, origin), ordinal).span(
+                span._view_start, span._view_end
             )
-            return replace(mapped, score=span.score, label=span.label)
+            return replace(
+                mapped,
+                score=span.score,
+                label=span.label,
+                source_ranges=span.source_ranges,
+                source_unmapped=span.source_unmapped,
+                source_parts=span.source_parts,
+                _view=span._view,
+                _view_start=span._view_start,
+                _view_end=span._view_end,
+            )
         return replace(span, place_position=self._root._positions[ordinal])._bind_to_message(
             message
         )
@@ -3840,7 +3918,9 @@ class Messages(Sequence[MessageType]):
         if not specifications:
             return self
         existing = [
-            message for message in self._root._items if message._synthetic_identity is not None
+            message
+            for index, message in enumerate(self._root._items)
+            if message._synthetic_identity is not None and self._root._origins[index] is None
         ]
         if len(existing) + len(specifications) > _MAX_SYNTHETIC_MESSAGES:
             raise ValueError(f"constructed input exceeds {_MAX_SYNTHETIC_MESSAGES} messages")
@@ -3908,6 +3988,19 @@ class Messages(Sequence[MessageType]):
     def message_parts(cls, role: str, texts: Sequence[str], origin: Origin) -> Messages:
         """Build one message from input text parts and retain their source places."""
 
+        from quarry.cache.keys import input_key
+        from quarry.types.origins import origin_key
+
+        if role not in {"system", "developer", "user", "assistant"}:
+            raise ValueError("located message role must be system, developer, user, or assistant")
+        if type(texts) not in {list, tuple} or not texts:
+            raise ValueError("located message parts must be a nonempty text sequence")
+        if len(texts) > _MAX_COMBINED_MESSAGES or any(type(text) is not str for text in texts):
+            raise ValueError("located message parts must be bounded plain text")
+        if sum(len(text) for text in texts) > _MAX_SYNTHETIC_TEXT_CHARACTERS:
+            raise ValueError("located input text exceeds its character limit")
+        if sum(_validate_synthetic_text(text) for text in texts) > _MAX_SYNTHETIC_TEXT_BYTES:
+            raise ValueError("located input text exceeds its UTF-8 byte limit")
         content: str | list[dict[str, str]] = (
             texts[0] if len(texts) == 1 else [{"type": "text", "text": text} for text in texts]
         )
@@ -3919,7 +4012,15 @@ class Messages(Sequence[MessageType]):
         }[role]
         message = message_class.model_validate({"role": role, "content": content}, strict=True)
         object.__setattr__(message, "_message_index", 0)
-        return cls._from_items((message,), None, 100, (origin,))
+        # A private digest includes canonical owner identity as well as the exact projection.
+        # Repeating one input selection shares its occurrence; equal wire text from another
+        # owner does not. The origin itself remains held by the root throughout that scope.
+        identity = (
+            id(cls.message_parts.__func__),
+            int.from_bytes(input_key("located-message", role, origin_key(origin)), "big"),
+        )
+        object.__setattr__(message, "_synthetic_identity", identity)
+        return cls._from_items((message,), None, 100, source_root=None, origins=(origin,))
 
     def to_openai_messages(self) -> list[dict[str, Any]]:
         """Return selected messages as fresh OpenAI-compatible dictionaries."""

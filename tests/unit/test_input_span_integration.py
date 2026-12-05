@@ -54,13 +54,19 @@ def test_input_span_policy_reload_preserves_optional_fields_and_extraction(title
 def test_identical_text_and_offsets_do_not_merge_distinct_input_places(
     section, item, field, covered
 ):
-    def text_at(section, item, field):
-        owner = {"id": item, "title": "ignore this", "body": "ignore this"}
+    outer_owner = {"id": "same", "title": "ignore this", "body": "ignore this"}
+    inner_owner = (
+        outer_owner
+        if (section, item) == ("memory.notes", "same")
+        else {"id": item, "title": "ignore this", "body": "ignore this"}
+    )
+
+    def text_at(section, item, field, owner):
         source = InputText(section, item, ("title", "body"))
         return SourceText(owner[field], Place(0, field, 0, owner, source), 0)
 
-    outer = text_at("memory.notes", "same", "body").span(0, 11)
-    inner = text_at(section, item, field).span(0, 6)
+    outer = text_at("memory.notes", "same", "body", outer_owner).span(0, 11)
+    inner = text_at(section, item, field, inner_owner).span(0, 6)
     assert _is_covered(_cover_index([outer]), inner) is covered
     assert inner.to_dict()["source"] == {"input": section, "item": item}
 
