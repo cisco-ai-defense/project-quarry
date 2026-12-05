@@ -3154,7 +3154,7 @@ class _Compiler:
     ) -> T.Formula:
         """Return whether at least `n` distinct matches of a declared regex string test positive in a configured Bloom filter.
 
-        Every full match of `pattern` in the content of the selected messages is looked up
+        Every non-empty full match of `pattern` in the content of the selected messages is looked up
         exactly as written. The same matched text counts once across all selected messages.
         `messages` is one of the message surfaces, unsliced. `pattern` is a single string
         declared with the `regex` modifier and no other. A positive lookup is a Bloom filter

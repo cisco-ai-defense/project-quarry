@@ -170,6 +170,7 @@ class _Node:
     texts: tuple[str, ...]
     score: ScorePlan | None = None
     number: NumberPlan | None = None
+    bloom_filters: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -208,19 +209,21 @@ def _served_config(model: InferenceModelConfig) -> str:
 
 @dataclass(frozen=True)
 class Digests:
-    """What a scanner's configuration makes of a rule's models and texts.
+    """What a scanner's configuration makes of a rule's models, texts and Bloom filters.
 
     ``model`` is a model alias's identity for node IDs, without where it is served;
     ``served`` is its whole configuration, where it is served included; ``text`` is a text
-    resource's content hash."""
+    resource's content hash; ``bloom`` is a Bloom filter file's SHA-256, the digest a
+    compiled policy pins."""
 
     model: Callable[[str], str]
     served: Callable[[str], str]
     text: Callable[[str], str]
+    bloom: Callable[[str], str] | None = None
 
 
 def scanner_digests(scanner: DSLScanner, evidence_key: bytes) -> Digests:
-    """The model and text-resource digests of a scanner's configuration."""
+    """The model, text-resource and Bloom filter digests of a scanner's configuration."""
 
     backend = scanner.resource_manager.model_inference_backend
     models = backend.models if backend is not None else scanner.config.models
@@ -230,7 +233,14 @@ def scanner_digests(scanner: DSLScanner, evidence_key: bytes) -> Digests:
         text=lambda name: hmac.new(
             evidence_key, scanner.config.judge_prompts[name].encode("utf-8"), hashlib.sha256
         ).hexdigest(),
+        bloom=lambda name: scanner.config.bloom_filters[name].sha256,
     )
+
+
+def _bloom_digest(digests: Digests, name: str) -> str:
+    if digests.bloom is None:
+        raise ValueError(f"no digest is available for Bloom filter {name!r}")
+    return digests.bloom(name)
 
 
 def _nodes(artifact: CompiledRuleArtifact) -> list[_Node]:
@@ -259,6 +269,7 @@ def _nodes(artifact: CompiledRuleArtifact) -> list[_Node]:
                 tuple(sorted(found["text_resources"])),
                 None if spec is None else score_plan(spec),
                 None if spec is None else number_plan(spec),
+                tuple(sorted(found["bloom_filters"])),
             )
         )
     return nodes
@@ -404,6 +415,13 @@ def report_tree(artifact: CompiledRuleArtifact, digests: Digests) -> ReportTree:
     served = sorted(
         {f"model:{alias}={digests.served(alias)}" for node in nodes for alias in node.models}
         | {f"text:{name}={digests.text(name)}" for node in nodes for name in node.texts}
+        # A filter changes what its node answers, not which check it is: it enters the
+        # served configuration only, so node IDs and filter-free digests are unchanged.
+        | {
+            f"bloom:{name}={_bloom_digest(digests, name)}"
+            for node in nodes
+            for name in node.bloom_filters
+        }
     )
     return ReportTree(
         root,
