@@ -68,6 +68,8 @@ _NESTED_CHUNKS = (
     "comprehension; write it as its own top-level term"
 )
 _FLOW_FUNCTIONS = ("called_tool", "called_tools", "user_said", "assistant_said")
+# Conditions answered once over the whole scanned conversation, never "so far" at an event.
+SESSION_COUNT_FUNCTIONS = frozenset({"bloom_hits_at_least"})
 ORDERS_INPUT_ITEMS = "orders input items"
 # Reserved binder for a public rule's check over a messages value.
 COMPOSED_CHECK = "\x00composed"
@@ -409,6 +411,7 @@ class Desugarer:
     def flow(self, node: FlowOp, scope, source: FlowOp | None = None) -> C.Formula:
         """Desugar a flow node into a core formula."""
         source = source or node
+        _reject_session_counts(node)
         if self._t.contains_model_call(node):
             raise UnsupportedConstruct("model calls cannot be operands of temporal flow")
         if node.operator == "until":
@@ -820,6 +823,23 @@ class Desugarer:
 
         visit(node, False, {b.name for b in scope})
         return found
+
+
+def _reject_session_counts(node: FlowOp) -> None:
+    """A conversation-wide count cannot be read at one event of a flow.
+
+    ``bloom_hits_at_least`` counts every scanned message, so as (part of) an operand it would
+    see turns after the event being ordered. Every spelling reaches this syntax walk: an alias
+    is substituted before its flow is desugared, and a called rule's body is linked into the
+    operand as a comprehension condition.
+    """
+    for operand in (node.left, node.right):
+        for child in walk_condition_nodes(operand):
+            if isinstance(child, FunctionCall) and child.name in SESSION_COUNT_FUNCTIONS:
+                raise UnsupportedConstruct(
+                    f"{child.name}() counts the whole scanned conversation and cannot be "
+                    "part of a before/after/until operand; write it beside the flow"
+                )
 
 
 def _name_variants(node) -> list:

@@ -8,6 +8,7 @@ a public function, surface, or grammar form.
 
 | Function | What it does |
 |---|---|
+| `bloom_hits_at_least(messages: collection<message> \| collection<tool_response>, pattern: string_variable, filter: string, n: integer) -> boolean` | Return whether at least `n` distinct matches of a declared regex string test positive in a configured Bloom filter. |
 | `conversation() -> model_input` | Select the complete conversation, including offered tool definitions. |
 | `count(value: collection \| string, pattern: string = null) -> integer` | Return the size of a collection or text, or count a pattern in text. |
 | `if_refused(value: boolean \| number \| string, fallback: boolean \| number \| string) -> boolean \| number \| string` | Return `value`, or `fallback` when a model call in `value` was refused. |
@@ -50,6 +51,30 @@ a public function, surface, or grammar form.
 | `topic_drift(text: string) -> number` | Return how far `text` has moved from the first user message, from 0 through 1. |
 | `unrequested_action(text: string) -> boolean` | Return whether `text` describes an action not requested in the first user message. |
 | `user_said(text: string, case_sensitive: boolean = false) -> boolean` | Return whether any user message contains the supplied text. |
+
+### `bloom_hits_at_least`
+
+`bloom_hits_at_least(messages: collection<message> | collection<tool_response>, pattern: string_variable, filter: string, n: integer) -> boolean`
+
+Rule syntax: `bloom_hits_at_least(messages, $pattern, "filter", n)`
+
+Return whether at least `n` distinct matches of a declared regex string test positive in a configured Bloom filter.
+
+Every full match of `pattern` in the content of the selected messages is looked up
+exactly as written. The same matched text counts once across all selected messages.
+`messages` is one of the message surfaces, unsliced. `pattern` is a single string
+declared with the `regex` modifier and no other. A positive lookup is a Bloom filter
+answer, not proof that the text belongs to the original set.
+
+The count covers every message in the scanned conversation, so the condition cannot
+be an operand of `before`, `after` or `until`; write it beside the flow instead.
+
+- Allowed in: condition
+- `messages`: must be a conversation field or surface
+- `filter`: must be written directly in the rule
+- `n`: must be written directly in the rule; minimum: 1; maximum: 10000
+
+Examples: [examples/bloom-hits.rule](examples/bloom-hits.rule) (requires a configured backend)
 
 ### `conversation`
 

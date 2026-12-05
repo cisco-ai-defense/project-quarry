@@ -120,6 +120,8 @@ from quarry.types.response_schema import response_schema_types
 from quarry.types.transforms import MAX_TRANSFORM_CHAIN, ContentTransform
 
 _T = TypeVar("_T")
+# Largest distinct-hit threshold `bloom_hits_at_least` accepts.
+BLOOM_MAX_THRESHOLD = 10_000
 
 
 class _LazySet(Set[str]):
@@ -3120,6 +3122,86 @@ class _Compiler:
 
         return first, second
 
+    @dsl_compiler_form(
+        name="bloom_hits_at_least",
+        return_type="boolean",
+        allowed_uses=(Use.CONDITION,),
+        syntax='bloom_hits_at_least(messages, $pattern, "filter", n)',
+    )
+    def _compile_bloom_hits_at_least(
+        self,
+        messages: Annotated[
+            object,
+            DSLParameter(
+                accepted_types=("collection<message>", "collection<tool_response>"),
+                field_only=True,
+            ),
+        ],
+        pattern: Annotated[object, DSLParameter(accepted_types=("string_variable",))],
+        filter_name: Annotated[
+            object,
+            DSLParameter(accepted_types=("string",), name="filter", literal_only=True),
+        ],
+        n: Annotated[
+            object,
+            DSLParameter(
+                accepted_types=("integer",),
+                literal_only=True,
+                minimum=1,
+                maximum=BLOOM_MAX_THRESHOLD,
+            ),
+        ],
+    ) -> T.Formula:
+        """Return whether at least `n` distinct matches of a declared regex string test positive in a configured Bloom filter.
+
+        Every full match of `pattern` in the content of the selected messages is looked up
+        exactly as written. The same matched text counts once across all selected messages.
+        `messages` is one of the message surfaces, unsliced. `pattern` is a single string
+        declared with the `regex` modifier and no other. A positive lookup is a Bloom filter
+        answer, not proof that the text belongs to the original set.
+
+        The count covers every message in the scanned conversation, so the condition cannot
+        be an operand of `before`, `after` or `until`; write it beside the flow instead.
+        """
+        surfaces = surface_names(domain="event", model_input=True)
+        if not (isinstance(messages, Identifier) and messages.name in surfaces):
+            raise UnsupportedConstruct(
+                "bloom_hits_at_least() messages must be one unsliced message surface: "
+                + ", ".join(sorted(surfaces))
+            )
+        if not (isinstance(pattern, Identifier) and pattern.name.startswith("$")):
+            raise UnsupportedConstruct(
+                "bloom_hits_at_least() pattern must be a declared $string with the regex modifier"
+            )
+        patterns, semantics = self._resolve_string_set(pattern.name)
+        if len(patterns) != 1 or semantics != StringSemantics(is_regex=True):
+            raise UnsupportedConstruct(
+                "bloom_hits_at_least() pattern must be one string declared with the regex "
+                "modifier and no other modifier"
+            )
+        if not (isinstance(filter_name, Literal) and isinstance(filter_name.value, str)):
+            raise UnsupportedConstruct("bloom_hits_at_least() filter must be a string literal")
+        threshold = n.value if isinstance(n, Literal) else None
+        if type(threshold) is not int or not 1 <= threshold <= BLOOM_MAX_THRESHOLD:
+            raise UnsupportedConstruct(
+                "bloom_hits_at_least() n must be an integer literal from 1 through "
+                f"{BLOOM_MAX_THRESHOLD}"
+            )
+        self.has_static = True
+        spec = make_atom(
+            domain=AtomDomain.STATIC,
+            selector=messages.name,
+            value_expr_key=f"bloom:{filter_name.value}",
+            predicate="bloom_hits",
+            patterns=patterns,
+            string_semantics=semantics,
+            op=">=",
+            number=float(threshold),
+            cost=Cost.PURE,
+            evidence_policy="none",
+        )
+        return T.Atom(self._intern_atom(spec).atom_id)
+
     @staticmethod
     def _is_conversation_backed_messages(node) -> bool:
         """Return whether a span input is visibly derived from the conversation root."""
@@ -3336,6 +3418,12 @@ class _Compiler:
         if name == "has_sequence":
             self.temporal = True
             return self._has_sequence_formula([self._lit(a) for a in fc.args])
+        if name == "bloom_hits_at_least":
+            if len(fc.args) != 4:
+                raise UnsupportedConstruct(
+                    'bloom_hits_at_least() takes (messages, $pattern, "filter", n)'
+                )
+            return self._compile_bloom_hits_at_least(*fc.args)
         raise UnsupportedConstruct(f"top-level function {name}()")
 
     def _has_sequence_formula(self, names: list[str]) -> T.Formula:

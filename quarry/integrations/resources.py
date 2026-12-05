@@ -139,6 +139,7 @@ def requirements_from_specs(specs) -> dict[str, set[Any]]:
         "transforms": set(),
         "functions": set(),
         "model_operations": set(),
+        "bloom_filters": set(),
     }
 
     collect_expression = _expression_collector(requirements)
@@ -181,6 +182,8 @@ def requirements_from_specs(specs) -> dict[str, set[Any]]:
             requirements["text_resources"].add(spec.constitution)
         if spec.model_expression is not None:
             collect_expression(spec.model_expression)
+        if spec.predicate == "bloom_hits":
+            requirements["bloom_filters"].add(spec.value_expr_key.removeprefix("bloom:"))
     return requirements
 
 
@@ -264,6 +267,8 @@ class ResourceManager:
             # gate in _validate_required_resources).
             "functions": set(),
             "model_operations": set(),
+            # Bloom filter names read by `bloom_hits_at_least`.
+            "bloom_filters": set(),
         }
 
         self.requires_model_inference = False
@@ -288,6 +293,14 @@ class ResourceManager:
                         self.requires_model_inference = True
                         if is_model:
                             _record_model_requirement(requirements, definition.model, "transform")
+            requirements["bloom_filters"].update(
+                call.args[2].value
+                for call in function_calls
+                if call.name == "bloom_hits_at_least"
+                and len(call.args) == 4
+                and isinstance(call.args[2], Literal)
+                and isinstance(call.args[2].value, str)
+            )
             requirements["functions"].update(call.name for call in function_calls)
             requirements["model_operations"].update(
                 (call.alias, call.operation) for call in model_calls
@@ -363,6 +376,9 @@ class ResourceManager:
                     errors.append(
                         f"Transform {name!r} configuration differs from the compiled reference"
                     )
+        configured_filters = getattr(self.config, "bloom_filters", None) or {}
+        for name in sorted(requirements.get("bloom_filters", set()) - set(configured_filters)):
+            errors.append(f"Bloom filter {name!r} is not configured")
         all_functions = requirements.get("functions", set())
         model_operations = requirements.get("model_operations", set())
         if model_operations and self.config.config_version != 2:

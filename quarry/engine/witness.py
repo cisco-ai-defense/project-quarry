@@ -381,6 +381,12 @@ def describe_atom(spec) -> str:
         return f"count({spec.selector}) {spec.op} {number}"
     if predicate == "is_null":
         return f"{subject} is null"
+    if predicate == "bloom_hits":
+        name = spec.value_expr_key.removeprefix("bloom:")
+        return (
+            f"distinct Bloom hits of {_describe_operand(spec)} in {spec.selector} "
+            f'against "{name}" {spec.op} {number}'
+        )
     if predicate == "tool_names_all":
         return f"every tool name in {_describe_operand(spec)}"
     if predicate == "regex":

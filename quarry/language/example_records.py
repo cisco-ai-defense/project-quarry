@@ -616,6 +616,17 @@ condition:
         non_matching={"messages": [{"role": "assistant", "content": "excluded input"}]},
     ),
     ExampleRecord(
+        id="example:bloom-hits",
+        rule_text="""rule "Multiple possible Individual Numbers"
+strings:
+    $candidate = "\\b[0-9]{12}\\b" regex
+condition:
+    bloom_hits_at_least(messages, $candidate, "individual_numbers", 3)
+""",
+        covered_item_ids=("compiler_form:bloom_hits_at_least",),
+        backend_required=True,
+    ),
+    ExampleRecord(
         id="example:content-transform",
         rule_text="""rule "Normalized model input"
 condition:

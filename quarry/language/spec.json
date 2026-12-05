@@ -14,6 +14,15 @@
       "rule_path": "examples/agent-probers.rule"
     },
     {
+      "checks": [],
+      "covered_item_ids": [
+        "compiler_form:bloom_hits_at_least"
+      ],
+      "id": "example:bloom-hits",
+      "requires_backend": true,
+      "rule_path": "examples/bloom-hits.rule"
+    },
+    {
       "checks": [
         {
           "expected_match": true,
@@ -490,6 +499,84 @@
   ],
   "format_version": "1.1",
   "items": [
+    {
+      "allowed_uses": [
+        "condition"
+      ],
+      "compiler_tags": [],
+      "deprecated": false,
+      "description": "Return whether at least `n` distinct matches of a declared regex string test positive in a configured Bloom filter.\n\nEvery full match of `pattern` in the content of the selected messages is looked up\nexactly as written. The same matched text counts once across all selected messages.\n`messages` is one of the message surfaces, unsliced. `pattern` is a single string\ndeclared with the `regex` modifier and no other. A positive lookup is a Bloom filter\nanswer, not proof that the text belongs to the original set.\n\nThe count covers every message in the scanned conversation, so the condition cannot\nbe an operand of `before`, `after` or `until`; write it beside the flow instead.",
+      "id": "compiler_form:bloom_hits_at_least",
+      "implicit_receiver_count": 0,
+      "kind": "compiler_form",
+      "name": "bloom_hits_at_least",
+      "parameters": [
+        {
+          "accepted_types": [
+            "collection<message>",
+            "collection<tool_response>"
+          ],
+          "allowed_values": [],
+          "default": null,
+          "field_only": true,
+          "literal_only": false,
+          "maximum": null,
+          "minimum": null,
+          "name": "messages",
+          "required": true,
+          "variadic": false
+        },
+        {
+          "accepted_types": [
+            "string_variable"
+          ],
+          "allowed_values": [],
+          "default": null,
+          "field_only": false,
+          "literal_only": false,
+          "maximum": null,
+          "minimum": null,
+          "name": "pattern",
+          "required": true,
+          "variadic": false
+        },
+        {
+          "accepted_types": [
+            "string"
+          ],
+          "allowed_values": [],
+          "default": null,
+          "field_only": false,
+          "literal_only": true,
+          "maximum": null,
+          "minimum": null,
+          "name": "filter",
+          "required": true,
+          "variadic": false
+        },
+        {
+          "accepted_types": [
+            "integer"
+          ],
+          "allowed_values": [],
+          "default": null,
+          "field_only": false,
+          "literal_only": true,
+          "maximum": 10000,
+          "minimum": 1,
+          "name": "n",
+          "required": true,
+          "variadic": false
+        }
+      ],
+      "replacement": null,
+      "resource_group": null,
+      "return_type": "boolean",
+      "signature": "bloom_hits_at_least(messages: collection<message> | collection<tool_response>, pattern: string_variable, filter: string, n: integer) -> boolean",
+      "source": "quarry.engine.compiler._Compiler._compile_bloom_hits_at_least",
+      "summary": "Return whether at least `n` distinct matches of a declared regex string test positive in a configured Bloom filter.",
+      "syntax": "bloom_hits_at_least(messages, $pattern, \"filter\", n)"
+    },
     {
       "allowed_uses": [],
       "compiler_tags": [],

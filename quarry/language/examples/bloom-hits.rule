@@ -1,0 +1,5 @@
+rule "Multiple possible Individual Numbers"
+strings:
+    $candidate = "\b[0-9]{12}\b" regex
+condition:
+    bloom_hits_at_least(messages, $candidate, "individual_numbers", 3)
