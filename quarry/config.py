@@ -1761,12 +1761,13 @@ def _parse_bloom_filters(value: object, config_dir: Path) -> dict[str, BloomFilt
         if not isinstance(file_value, str) or not file_value:
             raise ConfigurationError(f"{owner} requires a non-empty 'file' string")
         try:
-            # expanduser raises RuntimeError for an unknown ``~user``.
+            # expanduser raises RuntimeError for an unknown ``~user`` and ValueError for a NUL
+            # in the user name (the password database lookup refuses it).
             path = Path(_anchor_bloom_filter_path(Path(file_value).expanduser(), config_dir))
-        except RuntimeError as exc:
-            raise ConfigurationError(f"{owner}: file path cannot be resolved") from exc
-        except _BloomFileError as exc:
+        except _BloomFileError as exc:  # a ValueError, so it is matched first
             raise ConfigurationError(f"{owner}: {exc}") from exc
+        except (RuntimeError, ValueError) as exc:
+            raise ConfigurationError(f"{owner}: file path cannot be resolved") from exc
         try:
             data = _read_bloom_filter_file(path)
         except FileNotFoundError as exc:

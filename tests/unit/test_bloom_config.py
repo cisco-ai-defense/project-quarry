@@ -270,8 +270,8 @@ def test_direct_construction_counts_the_stored_snapshot():
 
 @pytest.mark.parametrize(
     "file",
-    ["bad\x00name.qbf", "~quarry-no-such-user-7f3a/numbers.qbf"],
-    ids=["embedded-nul", "unknown-home"],
+    ["bad\x00name.qbf", "~quarry-no-such-user-7f3a/numbers.qbf", "~bad\x00user/filter.qbf"],
+    ids=["embedded-nul", "unknown-home", "nul-in-home"],
 )
 def test_an_unusable_file_path_is_a_named_configuration_error(tmp_path, file, read_sizes):
     with pytest.raises(ConfigurationError, match="individual_numbers"):
