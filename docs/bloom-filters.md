@@ -1,21 +1,28 @@
 # Project Quarry: Bloom Filters
 
-`bloom_hits_at_least` extracts candidate strings from conversation messages with RE2, checks each full match against a named Bloom filter, and matches when at least `n` distinct candidates test positive within the scanned session history.
-Japan's Individual Number (My Number) is a 12-digit numeric identifier assigned to people registered as residents in Japan. See [Japan Digital Agency, *About My Number System*, §1](https://www.digital.go.jp/en/policies/mynumber/explanation) and [Japan's TIN description, §II, on the OECD portal](https://www.oecd.org/content/dam/oecd/en/topics/policy-issue-focus/aeoi/japan-tin.pdf).
-A typical use case is detecting multiple possible My Numbers in a session without alerting on a single match.
-This fits workflows where the alert receiver only needs to know that the session crossed the threshold `n` and never needs the candidate strings in the alert.
+A Bloom filter provides a compact way to test whether a value may belong to a set, at the cost of possible false positives.
+In Quarry, `bloom_hits_at_least` uses this technique to screen conversations for values an organization holds, such as customer IDs, account IDs, or internal record identifiers.
+A rule extracts candidate strings from conversation messages with RE2, checks each full match against a named Bloom filter exported by `pyprobables` 0.7.1, and matches when at least `n` distinct candidates test positive within the scanned session history.
 
-- **Local in-process detection of potential sensitive-value leakage:** A regex alone can match any 12-digit string, but cannot distinguish arbitrary numbers from identifiers an organization actually holds.
-  - With `bloom_hits_at_least`, organizations screen conversations against a known set through RE2 preselection, bounded bit-array lookups (`k <= 32`, candidate length at most `1,024` characters), early exit once `n` distinct positives are found, and local in-process evaluation without remote calls.
-- **Deploying a compact filter without distributing a raw or per-record hash list:** Distributing one cryptographic hash per identifier requires one entry per record, and over a small structured candidate space (such as 12-digit numbers) any secret-free deterministic hash list—or plain Bloom filter—can still be enumerated offline by hashing every candidate.
-  - Generating the Bloom filter offline with Warner's randomized response ([§4.2 of the paper](https://arxiv.org/html/2501.15751v4#S4.SS2)) and distributing only the resulting `.blm` artifact avoids shipping per-record entries while making exhaustive offline queries yield noisy evidence about the original set.
+- **Local in-process screening against a held identifier set:** A regex alone checks only whether text matches a candidate format, not whether the value belongs to a set the organization actually holds.
+  - With `bloom_hits_at_least`, rules combine RE2 preselection with bounded bit-array lookups (`k <= 32`, candidate length at most `1,024` characters), early exit once `n` distinct positives are found, and local in-process evaluation without remote calls.
+- **Compact filter distribution and optional Warner randomization:** Distributing a `.blm` bit-array artifact avoids shipping a raw identifier list or one cryptographic hash entry per record.
+  - When a candidate space is small and structured enough to be enumerated offline by hashing every possible candidate, generating the filter offline with Warner's randomized response ([§4.2 of the paper](https://arxiv.org/html/2501.15751v4#S4.SS2)) makes exhaustive offline queries yield noisy evidence about the original set.
   - See [Warner Mode](#warner-mode-privacy-detection-and-scale-tradeoffs) for false-positive/false-negative tuning, filter capacity limits, and treating filter files themselves as sensitive.
-- **Scoped output and verification caveat:** `bloom_hits_at_least` itself never records candidate strings, character offsets, or message positions in its match evidence, evaluation errors, or scan logs.
-  - In a rule that uses `bloom_hits_at_least`, witness evidence also omits generic whole-message fallback excerpts while preserving support positions, roles, paths, and excerpts of fields explicitly tested by other conditions in the rule (host logging follows its own behavior). A positive lookup is a statistical filter hit rather than check-digit validation or proof of registration.
+- **Threshold alerting and scoped output:** This condition fits workflows where the alert receiver only needs to know that a session crossed the threshold `n` and never needs the candidate strings in the alert; `bloom_hits_at_least` itself never records candidate strings, character offsets, or message positions in its match evidence, evaluation errors, or scan logs.
+  - In a rule that uses `bloom_hits_at_least`, witness evidence also omits generic whole-message fallback excerpts while preserving support positions, roles, paths, and excerpts of fields explicitly tested by other conditions in the rule (host logging follows its own behavior). A positive lookup is a statistical filter hit rather than format/check-digit validation or proof of registration.
+
+## Example Scenario: Detecting Multiple Possible Japanese Individual Numbers (My Number)
+
+One representative scenario is screening conversations for multiple possible Japanese Individual Numbers (My Number) held by an organization without alerting on a single isolated match.
+Japan's Individual Number is a 12-digit numeral-only identifier assigned to residents in Japan with a residence record; see [Japan Digital Agency, *About My Number System*, §1](https://www.digital.go.jp/en/policies/mynumber/explanation) and [Japan's TIN description, §II, on the OECD portal](https://www.oecd.org/content/dam/oecd/en/topics/policy-issue-focus/aeoi/japan-tin.pdf).
+
+- **Why format-only regexes and per-record hash lists fall short:** The example regex (`\b[0-9]{12}\b`) selects candidates by shape without checking whether the organization holds them. A hash list uses one entry per record; if the hash uses no secret key, recipients can test every 12-digit candidate offline.
+- **Applying a session threshold:** The example rule requires three distinct positive candidates in the scanned session history; the caller can alert on the first complete match. In a Warner deployment, the operator randomizes membership offline before generating the filter.
 
 ### Distributed Artifact Size Compared with Uncompressed Exact Representations
 
-For `1,000,000` distinct 12-digit ASCII strings (with no extra container metadata outside the `pyprobables` 0.7.1 export), an uncompressed `.blm` export requires fewer bytes to distribute than uncompressed exact representations of the same `1,000,000` inserted items:
+As an illustration for this 12-digit scenario (`bloom_hits_at_least` itself accepts any single-pattern RE2 candidate format), for `1,000,000` distinct 12-digit ASCII strings with no extra container metadata outside the `pyprobables` 0.7.1 export, an uncompressed `.blm` export requires fewer bytes to distribute than uncompressed exact representations of the same `1,000,000` inserted items:
 
 | Distributed representation (`1,000,000` inserted 12-digit strings) | Uncompressed artifact size | Reduction with `.blm` (`p = 1%` / `p = 0.1%`) | Notes |
 | --- | --- | --- | --- |
@@ -42,7 +49,7 @@ bloom_filters:
     file: filters/individual_numbers.blm
 ```
 
-Save the rule as `rules/individual_numbers.rule`:
+Save the rule as `rules/individual_numbers.rule` (using the 12-digit Individual Number scenario above as the example pattern; other identifier formats substitute their own single-pattern RE2 `$candidate`):
 
 ```quarry
 rule "Multiple possible Individual Numbers"
