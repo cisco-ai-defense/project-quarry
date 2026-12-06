@@ -44,8 +44,8 @@ for entry in GOLDENS.values():  # rebuild upstream's (probe, answer) pairs; see 
     assert set(entry["false_positives"]) <= set(keys) - set(entry["members"])
     entry["probes"] = [[k, k in entry["members"] or k in entry["false_positives"]] for k in keys]
 NUMBERS = (FIXTURES / "numbers-fnv.blm").read_bytes()  # n=10, fpr=0.05: m=63, k=4
-# The unshipped QRYBLOOM version 1 file this format replaces (m=256, k=4).
-QRYBLOOM = bytes.fromhex(
+# A file with a leading magic header instead of a trailing footer (m=256, k=4).
+MAGIC_HEADER = bytes.fromhex(
     "515259424c4f4f4d010104000001000000000000"
     "2000080080240008020000000000040000000001000401410000008020000010"
 )
@@ -159,8 +159,8 @@ def _with_hashes(k: int) -> bytes:
         (_footer(10, 0.9), "hash count"),  # m=3, k=0: upstream refuses to build it
         (_with_hashes(33), "hash count"),
         (NUMBERS[:-21] + bytes([NUMBERS[-21] | 0x80]) + NUMBERS[-20:], "padding"),
-        (QRYBLOOM, ""),
-        (NUMBERS[:-20] + struct.pack(">QQf", 10, 4, 0.05), ""),  # a big-endian footer
+        (MAGIC_HEADER, "does not match"),
+        (NUMBERS[:-20] + struct.pack(">QQf", 10, 4, 0.05), "false positive rate"),  # big-endian
     ],
     ids=[
         "empty",
@@ -181,7 +181,7 @@ def _with_hashes(k: int) -> bytes:
         "zero-hashes",
         "33-hashes",
         "pad-bit",
-        "qrybloom",
+        "magic-header",
         "big-endian",
     ],
 )

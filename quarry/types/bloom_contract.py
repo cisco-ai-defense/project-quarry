@@ -26,6 +26,8 @@ DEFAULT_BLOOM_HASH = "default_fnv_1a"
 BLOOM_HASH_NAMES = (DEFAULT_BLOOM_HASH, "default_sha256")
 # Longest candidate a lookup accepts; FNV-1a costs k steps per code point.
 MAX_BLOOM_CANDIDATE_CHARACTERS = 1024
+# Largest distinct-hit threshold `bloom_hits_at_least` accepts.
+MAX_BLOOM_THRESHOLD = 10_000
 
 
 def bloom_atom_key(filter_name: str, hash_name: str) -> str:

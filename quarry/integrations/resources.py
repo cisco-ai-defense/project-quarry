@@ -377,8 +377,9 @@ class ResourceManager:
                     errors.append(
                         f"Transform {name!r} configuration differs from the compiled reference"
                     )
-        configured_filters = getattr(self.config, "bloom_filters", None) or {}
-        for name in sorted(requirements.get("bloom_filters", set()) - set(configured_filters)):
+        for name in sorted(
+            requirements.get("bloom_filters", set()) - set(self.config.bloom_filters)
+        ):
             errors.append(f"Bloom filter {name!r} is not configured")
         all_functions = requirements.get("functions", set())
         model_operations = requirements.get("model_operations", set())

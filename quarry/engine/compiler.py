@@ -85,7 +85,12 @@ from quarry.types.adapter_transforms import (
     adapter_transform_reference,
     adapter_transform_reference_parts,
 )
-from quarry.types.bloom_contract import BLOOM_HASH_NAMES, DEFAULT_BLOOM_HASH, bloom_atom_key
+from quarry.types.bloom_contract import (
+    BLOOM_HASH_NAMES,
+    DEFAULT_BLOOM_HASH,
+    MAX_BLOOM_THRESHOLD,
+    bloom_atom_key,
+)
 
 # Adapter/compiler tier: importing the rule AST is allowed and expected here.
 from quarry.types.dsl import (
@@ -121,8 +126,6 @@ from quarry.types.response_schema import response_schema_types
 from quarry.types.transforms import MAX_TRANSFORM_CHAIN, ContentTransform
 
 _T = TypeVar("_T")
-# Largest distinct-hit threshold `bloom_hits_at_least` accepts.
-BLOOM_MAX_THRESHOLD = 10_000
 
 
 class _LazySet(Set[str]):
@@ -3149,7 +3152,7 @@ class _Compiler:
                 accepted_types=("integer",),
                 literal_only=True,
                 minimum=1,
-                maximum=BLOOM_MAX_THRESHOLD,
+                maximum=MAX_BLOOM_THRESHOLD,
             ),
         ],
         hash_name: Annotated[
@@ -3201,10 +3204,10 @@ class _Compiler:
         if not (isinstance(filter_name, Literal) and isinstance(filter_name.value, str)):
             raise UnsupportedConstruct("bloom_hits_at_least() filter must be a string literal")
         threshold = n.value if isinstance(n, Literal) else None
-        if type(threshold) is not int or not 1 <= threshold <= BLOOM_MAX_THRESHOLD:
+        if type(threshold) is not int or not 1 <= threshold <= MAX_BLOOM_THRESHOLD:
             raise UnsupportedConstruct(
                 "bloom_hits_at_least() n must be an integer literal from 1 through "
-                f"{BLOOM_MAX_THRESHOLD}"
+                f"{MAX_BLOOM_THRESHOLD}"
             )
         if isinstance(hash_name, Literal):
             hash_name = hash_name.value
