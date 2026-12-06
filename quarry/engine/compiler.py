@@ -3174,7 +3174,7 @@ class _Compiler:
         `BloomFilter.export`. `hash_name` names the hash function that built it, spelled as
         upstream spells it: `default_fnv_1a` (upstream's default, used when it is omitted) or
         `default_sha256`. The file does not record its hash function, so a name that does not
-        match the producer is not detected and its members test negative. A match longer than
+        match the producer can cause missed matches and is not detected. A match longer than
         1024 characters is not looked up: the scan reports an evaluation limit, not a miss.
 
         The count covers every message in the scanned conversation and names none of them in

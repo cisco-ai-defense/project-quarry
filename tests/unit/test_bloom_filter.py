@@ -18,6 +18,7 @@
 
 import copy
 import dataclasses
+import hashlib
 import json
 import struct
 from pathlib import Path
@@ -197,6 +198,20 @@ def test_the_hash_count_bounds_are_inclusive():
     assert BloomFilter.from_bytes(_with_hashes(32)).hash_count == 32
     assert BloomFilter.from_bytes(_with_hashes(1)).hash_count == 1
     assert golden("k32-fnv.blm")[0].hash_count == 32
+
+
+def test_an_upstream_ceil_boundary_uses_the_truncated_ln2_squared_constant():
+    # A stock pyprobables 0.7.1 export of an empty BloomFilter(est_elements=166017,
+    # false_positive_rate=<float32 bits 0x3da4f7d2>) is this zero body plus its footer; the
+    # digest was recorded from upstream. math.log(2) ** 2 would derive m = 870376 and
+    # refuse the file.
+    fpr = struct.unpack("<f", struct.pack("<I", 0x3DA4F7D2))[0]
+    data = bytes(108798) + struct.pack("<QQf", 166017, 0, fpr)
+    assert hashlib.sha256(data).hexdigest() == (
+        "9a550617e5945b112cc81d2254feaa8da470a2e1f87eee1ef2847aab4919584b"
+    )
+    parsed = BloomFilter.from_bytes(data)
+    assert (parsed.bit_count, parsed.hash_count, len(data)) == (870377, 4, 108818)
 
 
 def test_the_elements_added_field_is_not_interpreted():
