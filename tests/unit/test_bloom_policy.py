@@ -135,6 +135,14 @@ def test_load_rejects_a_filter_whose_bytes_changed():
         load_compiled_policy(encoded, runtime_config=_runtime(build_filter([A, B, C])))
 
 
+def test_load_rejects_a_change_to_any_filter_the_rule_reads():
+    second = CALL.replace("individual_numbers", "second")
+    rule = RULE.replace(CALL, f"{CALL} or {second}")
+    encoded = compile_policy(rule, runtime_config=_runtime(second=OTHER)).to_bytes()
+    with pytest.raises(ValueError, match="second"):
+        load_compiled_policy(encoded, runtime_config=_runtime(second=build_filter(["changed"])))
+
+
 @pytest.mark.parametrize(
     "edit",
     [
@@ -222,6 +230,43 @@ def test_load_rejects_a_bloom_atom_the_compiler_cannot_produce(edit):
     edit(_bloom_atom(document))
     with pytest.raises(ValueError):
         load_compiled_policy(orjson.dumps(document), runtime_config=_runtime())
+
+
+def _compiled_with_bloom_atom(monkeypatch, **changes):
+    """Compile RULE with the Bloom atom's fields changed before its ID, automaton and tree are
+    built, so the document is self-consistent and only the loader's atom check can reject it."""
+    import quarry.engine.compiler as compiler_module
+
+    make_atom = compiler_module.make_atom
+
+    def edited(**fields):
+        if fields.get("predicate") == "bloom_hits":
+            fields.update(changes)
+        return make_atom(**fields)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(compiler_module, "make_atom", edited)
+        return compile_policy(RULE, runtime_config=_runtime(), evidence_key=KEY).to_bytes()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"number": 1.5},
+        {"number": 10001.0},
+        {"patterns": ("[0-9]+", "[a-z]+")},
+        {"evidence_policy": "span"},
+    ],
+    ids=["fraction", "too-large", "two-patterns", "span-evidence"],
+)
+def test_load_rejects_a_self_consistent_bloom_atom_the_compiler_cannot_produce(
+    monkeypatch, changes
+):
+    load_compiled_policy(_compiled_with_bloom_atom(monkeypatch), runtime_config=_runtime())
+    with pytest.raises(ValueError, match="Bloom"):
+        load_compiled_policy(
+            _compiled_with_bloom_atom(monkeypatch, **changes), runtime_config=_runtime()
+        )
 
 
 @pytest.mark.parametrize(

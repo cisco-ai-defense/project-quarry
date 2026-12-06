@@ -25,6 +25,7 @@ import quarry.engine.oracle as oracle_module
 from quarry.config import QuarryConfig
 from quarry.decision_report import path_report, report_tree, scanner_digests
 from quarry.policy import compile_policy
+from quarry.policy_serialization import load_compiled_policy
 from quarry.types.bloom import BloomFilter
 from tests.unit.bloom_reference import build_filter
 from tests.unit.test_bloom_filter import FIXTURES, GOLDENS, MANIFEST
@@ -170,3 +171,24 @@ def test_the_config_digest_covers_the_hash_each_rule_reads():
     explicit = TWO.replace('"second", 1)', '"second", 1, "default_fnv_1a")')
     _, explicit_path, _ = _report(explicit, _runtime(), conversation)  # labels differ
     assert explicit_path["config_sha256"] == fnv_path["config_sha256"]
+
+
+def test_one_file_read_with_both_hashes_answers_and_reports_each():
+    fnv = 'bloom_hits_at_least(messages, $candidate, "first", 1)'
+    sha = 'bloom_hits_at_least(messages, $candidate, "first", 1, "default_sha256")'
+    head = TWO.split("condition:")[0] + "condition:\n    "
+    runtime = _runtime()
+    assert runtime.bloom_filters["first"].contains(A, "default_fnv_1a")
+    assert not runtime.bloom_filters["first"].contains(A, "default_sha256")
+    rule = head + f"{fnv} and not {sha}\n"
+    conversation = history(A)
+    compiled = compile_policy(rule, runtime_config=runtime, evidence_key=b"k" * 32)
+    loaded = load_compiled_policy(compiled.to_bytes(), runtime_config=runtime)
+    for policy in (compiled, loaded):
+        for result in (policy.scan(conversation), asyncio.run(policy.scan_async(conversation))):
+            assert result.is_complete and result.rule_matches == ["Numbers"]
+    # The served configuration records the file once per hash it is read with.
+    _, both, _ = _report(rule, runtime, conversation)
+    for single in (fnv, sha):
+        _, path, _ = _report(head + single + "\n", runtime, conversation)
+        assert both["config_sha256"] != path["config_sha256"]

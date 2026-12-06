@@ -24,6 +24,8 @@ from quarry.engine.atoms import AtomDomain
 from quarry.engine.compiler import compile_rule
 from quarry.engine.witness import describe_atom
 from quarry.integrations.resources import ResourcePreparationError
+from quarry.policy import compile_policy
+from quarry.policy_serialization import load_compiled_policy
 from quarry.safety.quality import quality_warnings
 from quarry.scanner import DSLScanner
 from quarry.types.bloom import BloomFilter
@@ -169,6 +171,18 @@ def test_an_unsupported_shape_fails_to_load(old, new):
     assert old in RULE
     with pytest.raises(RuleError):
         DSLScanner(_config(RULE.replace(old, new), individual_numbers=build_filter([])))
+
+
+def test_the_largest_threshold_compiles_and_round_trips():
+    rule = RULE.replace(", 3)", ", 10000)")
+    filters = {"individual_numbers": BloomFilter.from_bytes(build_filter(["000000000001"]))}
+    runtime = QuarryConfig(config_version=2, bloom_filters=filters)
+    policy = compile_policy(rule, runtime_config=runtime)
+    loaded = load_compiled_policy(policy.to_bytes(), runtime_config=runtime)
+    conversation = {"messages": [{"role": "user", "content": "000000000001"}]}
+    for candidate in (policy, loaded):
+        result = candidate.scan(conversation)
+        assert result.is_complete and result.rule_matches == []
 
 
 @pytest.mark.parametrize(

@@ -56,11 +56,11 @@ NEG = "000000000005"  # absent from the golden filter (Task 1 pins this)
 FILTER = build_filter([A, B, C, D])
 
 
-def scanner(rule=RULE, limits=None):
+def scanner(rule=RULE, limits=None, data=FILTER):
     config = QuarryConfig(
         quarry_rule_texts=(rule,),
         config_version=2,
-        bloom_filters={"individual_numbers": BloomFilter.from_bytes(FILTER)},
+        bloom_filters={"individual_numbers": BloomFilter.from_bytes(data)},
     )
     return DSLScanner(config, limits=limits)
 
@@ -144,6 +144,14 @@ def test_two_positives_and_a_negative_do_not_match():
 
 def test_repeats_within_and_across_messages_count_once():
     assert scanner().scan_data(history(f"{A} {A} {B}", f"{B} {A}")).rule_matches == []
+
+
+def test_distinct_means_exactly_equal_text():
+    rule = RULE.replace(r"\b[0-9]{12}\b", "[A-Za-z]+").replace(", 3)", ", 2)")
+    s = scanner(rule, data=build_filter(["a", "A"]))
+    for conversation, expected in ((history("a", "A"), ["Numbers"]), (history("A", "A"), [])):
+        result = s.scan_data(conversation)
+        assert result.is_complete and result.rule_matches == expected
 
 
 def test_candidates_are_looked_up_exactly_as_matched():
@@ -320,6 +328,26 @@ def test_a_negated_condition_is_incomplete_at_the_lookup_limit(monkeypatch):
     rule = RULE.replace("bloom_hits_at_least(", "not bloom_hits_at_least(")
     result = scanner(rule).scan_data(history("000000000005 000000000006"))
     assert result.completion_state == "incomplete" and result.rule_matches == []
+
+
+@pytest.mark.parametrize("entry", ["live-sync", "reloaded-async"])
+def test_the_last_permitted_lookup_still_decides(monkeypatch, entry):
+    # Spending the last lookup is not reaching the limit: only a candidate it refuses is.
+    # Letters miss the numeric filter; the refused one is a marker no digest can contain.
+    monkeypatch.setattr(oracle_module, "MAX_BLOOM_LOOKUPS", 1)
+    rule = RULE.replace(r"\b[0-9]{12}\b", "[A-Z]+").replace(CALL, f"not {CALL}")
+
+    def scan(conversation):
+        if entry == "live-sync":
+            return scanner(rule).scan_data(conversation, enable_explain=True)
+        policy = _reloaded(rule)[1]
+        return asyncio.run(policy.scan_async(conversation, explain=True))
+
+    result = scan(history("MISS"))
+    assert result.is_complete and result.rule_matches == ["Numbers"]
+    result = scan(history("MISS", "SYNTHETICREFUSED"))
+    assert result.completion_state == "incomplete" and result.rule_matches == []
+    assert "SYNT" not in _exposed(result)  # not even a prefix of the refused candidate
 
 
 def test_an_expired_rule_deadline_is_a_timeout_not_a_clean_scan():

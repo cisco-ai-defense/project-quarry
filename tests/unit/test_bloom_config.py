@@ -16,6 +16,8 @@
 
 """Tests for named Bloom filters in the scanner configuration."""
 
+import errno
+import hashlib
 import os
 from dataclasses import replace
 from pathlib import PureWindowsPath
@@ -218,6 +220,42 @@ def test_a_file_that_grows_after_the_size_check_is_refused(tmp_path, monkeypatch
         _load(tmp_path, {"file": "ok.blm"})
     assert sum(read_sizes) <= 2 * (len(data) + 1)
     assert max(read_sizes) <= len(data) + 1
+
+
+@pytest.mark.parametrize("reads", ["short", "failing"])
+def test_a_filter_file_is_read_whole_and_always_closed(tmp_path, monkeypatch, reads):
+    data = build_filter(["a"])
+    (tmp_path / "ok.blm").write_bytes(data)
+    real_open, real_read, real_close = os.open, os.read, os.close
+    opened, closed = [], []
+
+    def spy_open(path, flags, *args):
+        opened.append(real_open(path, flags, *args))
+        return opened[-1]
+
+    def bounded_read(fd, size):
+        if reads == "failing":
+            raise OSError(errno.EIO, "synthetic read error")
+        return real_read(fd, min(size, 4))  # a regular file may return fewer bytes
+
+    def spy_close(fd):
+        closed.append(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(config_module.os, "open", spy_open)
+    monkeypatch.setattr(config_module.os, "read", bounded_read)
+    monkeypatch.setattr(config_module.os, "close", spy_close)
+    try:
+        if reads == "failing":
+            with pytest.raises(ConfigurationError, match="individual_numbers.*unreadable"):
+                _load(tmp_path, {"file": "ok.blm"})
+        else:
+            loaded = _load(tmp_path, {"file": "ok.blm"}).bloom_filters["individual_numbers"]
+            assert loaded.sha256 == hashlib.sha256(data).hexdigest()
+    finally:
+        for fd in set(opened) - set(closed):
+            real_close(fd)
+    assert opened and closed == opened
 
 
 def test_a_directory_is_not_read_as_a_filter(tmp_path, read_sizes):
