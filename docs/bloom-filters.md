@@ -6,6 +6,18 @@
 - **Deploying a filter without distributing a raw identifier list:** While a plain Bloom filter can still be brute-forced over a finite candidate universe, generating the filter offline with Warner's randomized response ([§4.2 of the paper](https://arxiv.org/html/2501.15751v4#S4.SS2)) provides qualified membership privacy—making it harder for filter recipients to infer whether a specific value was in the original set, subject to false-positive/false-negative tuning and filter capacity limits.
 - **Scoped output and verification caveat:** `bloom_hits_at_least` itself never records candidate strings, character offsets, or message positions in its match evidence, evaluation errors, or scan logs. In a rule that uses `bloom_hits_at_least`, witness evidence also omits generic whole-message fallback excerpts while preserving support positions, roles, paths, and excerpts of fields explicitly tested by other conditions in the rule (host logging also follows its own behavior). A positive lookup is a statistical filter hit rather than check-digit validation or proof of registration.
 
+### Per-Candidate Lookup Work Compared with Exact-Match Approaches
+
+Holding RE2 candidate extraction constant, checking one extracted candidate of length `L` against `N` target identifiers has different algorithmic costs depending on the representation:
+
+| Approach (after RE2 candidate extraction) | Per-candidate comparison work | Stored representation | Exactness and scope notes |
+| --- | --- | --- | --- |
+| Linear `or` of `N` exact equality checks | Worst-case $O(N \cdot L)$ (`N` string comparisons on a miss) | `N` literal strings in rule source/AST | Exact; e.g., at $N = 1{,}000{,}000$, a miss tests up to $1{,}000{,}000$ equalities (note: `contains_any` performs multi-pattern substring scanning over message text, not post-RE2 candidate equality, and not all existing rules are linear). |
+| Prebuilt exact hash set (`set` / dict) | Expected $O(L)$ to hash a fresh candidate | $O(N)$ raw entries in memory | Exact; a Bloom filter offers no asymptotic lookup speedup over an in-memory hash set. |
+| `bloom_hits_at_least` | $O(k \cdot L)$ for `default_fnv_1a` or $O(L + k)$ for `default_sha256` (`k <= 32`, stopping on the first clear bit) | `ceil(m / 8)`-byte bit array (`m` scales with `N` for a fixed target FPR while `k` stays fixed) | Probabilistic (possible false positives). For $N = 1{,}000{,}000$ inserted values and a 1% target false-positive rate, `pyprobables` chooses about 9.6 million bits (1.2 MB) and 7 probes per candidate, versus up to 1 million equality checks. |
+
+These figures compare per-candidate operation counts and storage scaling only; no end-to-end wall-clock benchmark has been performed, and actual scan latency depends on message size, RE2 match frequency, and short-circuiting.
+
 ## Configuration and Rule Syntax
 
 Register pre-generated filter files under `bloom_filters` (supported in `config_version: 1` and `2`). Relative paths resolve against the configuration file's directory (`~` expansion is supported; Windows drive-relative `C:file` and root-relative `\file` paths are rejected). A configuration supports up to 16 filters, with names of 1–64 characters from `A-Z`, `a-z`, `0-9`, `_`, `.`, and `-`, and regular files up to 128 MiB (`134,217,728` bytes). Missing, unreadable, or structurally invalid filters fail configuration or rule loading rather than acting as negative lookups.
