@@ -1,7 +1,9 @@
 # Project Quarry: Bloom Filters
 
 `bloom_hits_at_least` extracts candidate strings from conversation messages with RE2, checks each full match against a named Bloom filter, and matches when at least `n` distinct candidates test positive within the scanned session history.
-A typical use case is detecting when a session contains multiple possible Japanese Individual Numbers (My Number) without alerting on a single isolated match, in workflows where the alert receiver only needs to know that the session crossed the threshold `n` and never needs the candidate strings in the alert.
+Japan's Individual Number (My Number) is a 12-digit numeric identifier assigned to people registered as residents in Japan. See [Japan Digital Agency, *About My Number System*, §1](https://www.digital.go.jp/en/policies/mynumber/explanation) and [Japan's TIN description, §II, on the OECD portal](https://www.oecd.org/content/dam/oecd/en/topics/policy-issue-focus/aeoi/japan-tin.pdf).
+A typical use case is detecting multiple possible My Numbers in a session without alerting on a single match.
+This fits workflows where the alert receiver only needs to know that the session crossed the threshold `n` and never needs the candidate strings in the alert.
 
 - **Local in-process detection of potential sensitive-value leakage:** A regex alone can match any 12-digit string, but cannot distinguish arbitrary numbers from identifiers an organization actually holds.
   - With `bloom_hits_at_least`, organizations screen conversations against a known set through RE2 preselection, bounded bit-array lookups (`k <= 32`, candidate length at most `1,024` characters), early exit once `n` distinct positives are found, and local in-process evaluation without remote calls.
