@@ -71,7 +71,7 @@ from quarry.policy import CompiledPolicy, _canonical_sha256
 from quarry.rule_versioning import check_rule_compatibility
 from quarry.scanner import DSLScanner
 from quarry.types.adapter_transforms import adapter_transform_reference_parts
-from quarry.types.bloom import bloom_atom_key, parse_bloom_atom_key
+from quarry.types.bloom_contract import bloom_atom_key, parse_bloom_atom_key
 from quarry.types.exceptions import RuleCompatibilityError
 from quarry.types.parameters import ParameterSpec, validate_parameter_values
 from quarry.types.rules import DSLRule

@@ -59,12 +59,8 @@ import math
 import struct
 from dataclasses import dataclass, field
 
-DEFAULT_BLOOM_HASH = "default_fnv_1a"
-BLOOM_HASH_NAMES = (DEFAULT_BLOOM_HASH, "default_sha256")
 MAX_BLOOM_HASHES = 32
 MAX_BLOOM_FILTER_BYTES = 1 << 27
-# Longest candidate a lookup accepts; FNV-1a costs k steps per code point.
-MAX_BLOOM_CANDIDATE_CHARACTERS = 1024
 
 _FOOTER = struct.Struct("<QQf")
 _U64_MASK = 0xFFFFFFFFFFFFFFFF
@@ -77,23 +73,6 @@ _FNV_PRIME = 1099511628211
 
 class BloomFilterError(ValueError):
     """Raised when Bloom filter data is malformed or outside Quarry's supported limits."""
-
-
-def bloom_atom_key(filter_name: str, hash_name: str) -> str:
-    """The ``value_expr_key`` of a ``bloom_hits`` atom: ``bloom:{hash_name}:{filter_name}``."""
-    return f"bloom:{hash_name}:{filter_name}"
-
-
-def parse_bloom_atom_key(key: str) -> tuple[str, str]:
-    """Return ``(hash_name, filter_name)`` from an atom key :func:`bloom_atom_key` produces.
-
-    Hash names contain no ``:``, so a filter name may. Raises ``ValueError`` for any other
-    key, including an unsupported hash name or an empty filter name.
-    """
-    parts = key.split(":", 2)
-    if len(parts) != 3 or parts[0] != "bloom" or parts[1] not in BLOOM_HASH_NAMES or not parts[2]:
-        raise ValueError("not a Bloom filter atom key")
-    return parts[1], parts[2]
 
 
 @dataclass(frozen=True, slots=True, init=False)

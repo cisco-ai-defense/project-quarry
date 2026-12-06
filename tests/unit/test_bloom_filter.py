@@ -26,11 +26,10 @@ from pathlib import Path
 import pytest
 
 import quarry.types.bloom as bloom_module
-from quarry.types.bloom import (
+from quarry.types.bloom import BloomFilter, BloomFilterError
+from quarry.types.bloom_contract import (
     BLOOM_HASH_NAMES,
     DEFAULT_BLOOM_HASH,
-    BloomFilter,
-    BloomFilterError,
     bloom_atom_key,
     parse_bloom_atom_key,
 )

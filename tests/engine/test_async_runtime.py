@@ -439,6 +439,8 @@ _DATA_TYPES = (
     # Pure immutable values; the import-purity test below guards this boundary.
     "quarry.types.transforms",
     "quarry.types.adapter_transforms",
+    # Bloom hash names and atom keys only; the file reader in quarry.types.bloom is not allowed.
+    "quarry.types.bloom_contract",
 )
 _AST_TYPES = ("quarry.types.dsl", "quarry.language.metadata", "quarry.rule_versioning")
 
@@ -473,6 +475,12 @@ def test_the_engine_depends_only_on_data_types_and_never_on_the_parser_or_scanne
 
 def test_the_approved_transform_contract_boundary_remains_pure():
     contract = _ENGINE.parent / "types" / "transforms.py"
+
+    assert _quarry_imports(contract) == set()
+
+
+def test_the_bloom_atom_contract_remains_pure():
+    contract = _ENGINE.parent / "types" / "bloom_contract.py"
 
     assert _quarry_imports(contract) == set()
 

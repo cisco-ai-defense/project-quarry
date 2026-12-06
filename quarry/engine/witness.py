@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING, Any
 from quarry.engine.atoms import AtomDomain, is_per_tool_static
 from quarry.engine.decision import artifact_parts, reads, reads_all
 from quarry.engine.matchers import field_text
-from quarry.types.bloom import parse_bloom_atom_key
+from quarry.types.bloom_contract import parse_bloom_atom_key
 from quarry.types.exceptions import InvalidInputError
 
 if TYPE_CHECKING:  # only for typing; no runtime import cycle

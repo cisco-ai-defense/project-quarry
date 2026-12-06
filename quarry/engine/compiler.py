@@ -85,7 +85,7 @@ from quarry.types.adapter_transforms import (
     adapter_transform_reference,
     adapter_transform_reference_parts,
 )
-from quarry.types.bloom import BLOOM_HASH_NAMES, DEFAULT_BLOOM_HASH, bloom_atom_key
+from quarry.types.bloom_contract import BLOOM_HASH_NAMES, DEFAULT_BLOOM_HASH, bloom_atom_key
 
 # Adapter/compiler tier: importing the rule AST is allowed and expected here.
 from quarry.types.dsl import (

@@ -32,7 +32,7 @@ from quarry.types.adapter_transforms import (
     adapter_transform_reference,
     adapter_transform_reference_parts,
 )
-from quarry.types.bloom import parse_bloom_atom_key
+from quarry.types.bloom_contract import parse_bloom_atom_key
 from quarry.types.dsl import FunctionCall, Literal, ModelCall, walk_condition_nodes
 from quarry.types.rules import DSLRule
 from quarry.types.text_resources import TEXT_REF_FUNCTION, TextRef

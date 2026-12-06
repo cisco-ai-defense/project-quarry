@@ -51,7 +51,7 @@ from quarry.engine.atoms import POSITION_GROUP_SEP as _POSITION_GROUP_SEP
 from quarry.engine.captures import ElementBinding, matches_for
 from quarry.engine.events import in_window
 from quarry.engine.pacing import Pacer
-from quarry.types.bloom import MAX_BLOOM_CANDIDATE_CHARACTERS, parse_bloom_atom_key
+from quarry.types.bloom_contract import MAX_BLOOM_CANDIDATE_CHARACTERS, parse_bloom_atom_key
 
 # Predicates whose grounding requires an external detector backend (MODEL/LLM/YARA). The
 # compiler emits all of them with predicate "external"; the older names are accepted too.

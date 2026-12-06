@@ -52,7 +52,7 @@ from quarry.engine.decision import (
 from quarry.engine.matchers import compare
 from quarry.engine.symbolic_dfa import GuardNode
 from quarry.integrations.resources import requirements_from_artifact, requirements_from_specs
-from quarry.types.bloom import parse_bloom_atom_key
+from quarry.types.bloom_contract import parse_bloom_atom_key
 
 if TYPE_CHECKING:
     from quarry.config import InferenceModelConfig
