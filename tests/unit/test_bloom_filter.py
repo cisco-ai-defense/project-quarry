@@ -38,6 +38,11 @@ from tests.unit.bloom_reference import FOOTER, build_filter, sizing
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "bloom"
 MANIFEST = json.loads((FIXTURES / "manifest.json").read_text(encoding="ascii"))
 GOLDENS = {entry["file"]: entry for entry in MANIFEST["fixtures"]}
+for entry in GOLDENS.values():  # rebuild upstream's (probe, answer) pairs; see MANIFEST["probes"]
+    keys = dict.fromkeys([*entry["members"], *MANIFEST["probe_catalog"]])
+    keys = [k for k in keys if entry["hash_name"] == "default_fnv_1a" or k != "\ud800"]
+    assert set(entry["false_positives"]) <= set(keys) - set(entry["members"])
+    entry["probes"] = [[k, k in entry["members"] or k in entry["false_positives"]] for k in keys]
 NUMBERS = (FIXTURES / "numbers-fnv.blm").read_bytes()  # n=10, fpr=0.05: m=63, k=4
 # The unshipped QRYBLOOM version 1 file this format replaces (m=256, k=4).
 QRYBLOOM = bytes.fromhex(

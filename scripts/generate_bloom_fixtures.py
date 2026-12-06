@@ -33,6 +33,7 @@ files and ``manifest.json``, and checks that each file still has its recorded di
 import hashlib
 import json
 import platform
+import re
 import struct
 import sys
 from pathlib import Path
@@ -55,6 +56,12 @@ PROBES = (
     + [f"{n}" for n in range(0, 20)]
     + ["", "e", "É", "ア", "𠮶", "あい", "éé", "é ", " あ", "𠮷𠮷"]
     + [f"probe-{n}" for n in range(20)]
+)
+CATALOG = list(dict.fromkeys([*NON_ASCII, SURROGATE, *PROBES]))
+PROBE_RULE = (
+    "Each fixture was probed with its members, then probe_catalog, in order and without "
+    "repeats, leaving out the lone surrogate under default_sha256. Upstream's check() was "
+    "true for every member and for exactly the listed false_positives, and false otherwise."
 )
 
 
@@ -128,6 +135,10 @@ def _specs() -> list[dict]:
     ]
 
 
+def _one_line(match: re.Match) -> str:
+    return "[" + re.sub(r",\n\s+", ", ", match[1]) + "]"
+
+
 def main() -> None:
     assert probables.__version__ == PYPROBABLES_VERSION, probables.__version__
     assert sys.byteorder == "little", "fixtures are little-endian exports"
@@ -145,8 +156,9 @@ def main() -> None:
         bloom.export(str(path))
         data = path.read_bytes()
         # A str with a lone surrogate has no UTF-8 encoding, so the SHA-256 chain cannot hash it.
-        candidates = dict.fromkeys([*spec["m"], *NON_ASCII, SURROGATE, *PROBES])
+        candidates = dict.fromkeys([*spec["m"], *CATALOG])
         probes = [p for p in candidates if spec["hash"] == "default_fnv_1a" or p != SURROGATE]
+        assert all(bloom.check(member) for member in spec["m"])
         fixtures.append(
             {
                 "file": path.name,
@@ -159,7 +171,7 @@ def main() -> None:
                 "size": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(),
                 "members": spec["m"],
-                "probes": [[probe, bloom.check(probe)] for probe in probes],
+                "false_positives": [p for p in probes if bloom.check(p) and p not in spec["m"]],
             }
         )
     manifest = {
@@ -176,9 +188,13 @@ def main() -> None:
             "uv run --no-project --python 3.13 --with pyprobables==0.7.1 "
             "python -I scripts/generate_bloom_fixtures.py"
         ),
+        "probes": PROBE_RULE,
+        "probe_catalog": CATALOG,
         "fixtures": fixtures,
     }
     text = json.dumps(manifest, indent=1, ensure_ascii=True) + "\n"
+    # Put each list of scalars on one line; only whitespace between tokens changes.
+    text = re.sub(r"\[\n\s+([^\[\]{}]*?)\n\s*\]", _one_line, text)
     (OUT / "manifest.json").write_text(text, encoding="ascii")
 
 
