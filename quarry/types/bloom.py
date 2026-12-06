@@ -76,7 +76,7 @@ _FNV_PRIME = 1099511628211
 
 
 class BloomFilterError(ValueError):
-    """A Bloom filter file is not a valid pyprobables 0.7.1 export."""
+    """Raised when Bloom filter data is malformed or outside Quarry's supported limits."""
 
 
 def bloom_atom_key(filter_name: str, hash_name: str) -> str:
