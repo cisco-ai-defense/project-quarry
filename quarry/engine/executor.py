@@ -61,7 +61,7 @@ from quarry.engine.contracts import (
 )
 from quarry.engine.decision import artifact_parts
 from quarry.engine.exceptions import UnsupportedExecution
-from quarry.engine.oracle import BOOT, Oracle
+from quarry.engine.oracle import BOOT, BloomLookupLimitExceeded, Oracle
 from quarry.engine.pacing import Pacer
 from quarry.engine.symbolic_dfa import GuardNode
 from quarry.types.exceptions import EvaluationError, EvaluationTimeoutError, InvalidInputError
@@ -576,6 +576,8 @@ async def evaluate_async(
         static_env=evaluation_input.static,
         async_detector=async_detector,
         regex_backend=regex_backend,
+        events=evaluation_input.events,
+        time_left=time_left,
     )
     events = evaluation_input.events
     trace_builder = _TraceBuilder()
@@ -827,7 +829,11 @@ def _explore_targets(artifact, evaluation_input, known, held, *, full: bool) -> 
 
 def _failure_reason(error: BaseException, out_of_time: Callable[[], bool]) -> str:
     details = getattr(error, "details", None) or {}
-    if out_of_time() or details.get("code") == "model_call_limit":
+    if (
+        out_of_time()
+        or details.get("code") == "model_call_limit"
+        or isinstance(error, BloomLookupLimitExceeded)
+    ):
         return "budget_exhausted"
     return "model_failed"
 
@@ -840,7 +846,8 @@ async def _explore_async(
     ``time_left() -> seconds | None`` is the pass's own budget. When it runs out, every
     value not yet computed is recorded unknown with ``budget_exhausted``. A value that
     fails to compute is unknown with ``model_failed``, and one that tests a captured
-    value, which has no value outside a binding, with ``captured_value``. A per-tool atom
+    value, which has no value outside a binding, with ``captured_value``; a Bloom count
+    that reaches its lookup limit is ``budget_exhausted``. A per-tool atom
     is grounded tool by tool until one holds.
     """
 

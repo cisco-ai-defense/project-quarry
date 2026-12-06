@@ -18,10 +18,11 @@
 
 import os
 import re
+import stat
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from math import isfinite
-from pathlib import Path
+from pathlib import Path, PurePath
 from types import MappingProxyType
 from typing import cast
 
@@ -45,6 +46,7 @@ from quarry.types.adapter_transforms import (
     ModelTransformConfig,
     TransformConfig,
 )
+from quarry.types.bloom import MAX_BLOOM_FILTER_BYTES, BloomFilter, BloomFilterError
 from quarry.types.exceptions import ConfigurationError
 from quarry.types.rate_limit import RateLimitConfig
 from quarry.types.response_schema import response_schema_text
@@ -77,6 +79,10 @@ MAX_MODEL_CONFIG_VALUES = 20_000
 MAX_RESOLVED_MODEL_CONFIG_VALUES = 20_000
 MAX_RESOLVED_MODEL_CONFIG_BYTES = 1_000_000
 
+# Named Bloom filters, referenced from rules by name. Each file is bounded by MAX_BLOOM_FILTER_BYTES.
+MAX_BLOOM_FILTERS = 16
+MAX_BLOOM_FILTER_NAME_CHARACTERS = 64
+
 # Configuration blocks holding named text resources, each mapping a name to the text or {file: path}.
 # 'texts' is the general name; 'judge_prompts' is what the same block was called first. Both load
 # into one namespace, so a rule's reference resolves the same either way.
@@ -92,6 +98,7 @@ _CONFIG_FIELDS = frozenset(
         "models",
         "inputs",
         "adapters",
+        "bloom_filters",
         "model_templates",
         "texts",
         "judge_prompts",
@@ -513,6 +520,8 @@ class QuarryConfig:
     allow_stub_probers: bool = False
     # Named reviewed transform definitions; adapters are supplied by the trusted host.
     transforms: Mapping[str, TransformConfig] = field(default_factory=dict)
+    # Named Bloom filters from the 'bloom_filters' block, each parsed from a validated file.
+    bloom_filters: Mapping[str, BloomFilter] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Detach caller-provided containers into immutable form and pick timeout defaults."""
@@ -614,6 +623,19 @@ class QuarryConfig:
                 )
             checked_transforms[name] = transform
         object.__setattr__(self, "transforms", _frozen_mapping(checked_transforms))
+        # Hosts may pass filters directly. ``BloomFilter.from_bytes`` is the only way to build
+        # one, so an exact-type check admits only validated filters carrying their file digest.
+        # Freeze first and validate the snapshot that is kept, not the caller's mapping, whose
+        # ``items``/``len`` need not describe what the copy receives.
+        bloom_filters = _frozen_mapping(self.bloom_filters)
+        _check_bloom_filter_count(len(bloom_filters))
+        for name, bloom_filter in bloom_filters.items():
+            _check_bloom_filter_name(name)
+            if type(bloom_filter) is not BloomFilter:
+                raise ConfigurationError(
+                    f"Bloom filter {name!r} must be a BloomFilter from BloomFilter.from_bytes"
+                )
+        object.__setattr__(self, "bloom_filters", bloom_filters)
 
         if self.safety_limits is None:
             object.__setattr__(
@@ -804,6 +826,7 @@ class QuarryConfig:
             model_cache=_parse_model_cache(document),
             allow_stub_probers=allow_stub_probers,
             transforms=_parse_content_transforms(document.get("transforms")),
+            bloom_filters=_parse_bloom_filters(document.get("bloom_filters"), config_dir),
         )
 
     def get_safety_limits(self) -> SafetyLimits:
@@ -1684,6 +1707,132 @@ def _parse_text_resources(data: dict, config_dir: Path) -> dict[str, str]:
             )
         resources.update(parsed)
     return resources
+
+
+def _check_bloom_filter_count(count: int) -> None:
+    if count > MAX_BLOOM_FILTERS:
+        raise ConfigurationError(
+            f"Configuration supports at most {MAX_BLOOM_FILTERS} Bloom filters"
+        )
+
+
+def _check_bloom_filter_name(name: object) -> str:
+    if (
+        not isinstance(name, str)
+        or len(name) > MAX_BLOOM_FILTER_NAME_CHARACTERS
+        or not JUDGE_PROMPT_NAME_PATTERN.fullmatch(name)
+    ):
+        raise ConfigurationError(
+            f"Invalid Bloom filter name {name!r}: use at most "
+            f"{MAX_BLOOM_FILTER_NAME_CHARACTERS} letters, digits, '_', '.' and '-'"
+        )
+    return name
+
+
+class _BloomFileError(ValueError):
+    """A filter path does not name a regular file within the size limit."""
+
+
+def _parse_bloom_filters(value: object, config_dir: Path) -> dict[str, BloomFilter]:
+    """Load the ``bloom_filters`` block: each name maps to ``{file: path}``.
+
+        bloom_filters:
+          individual_numbers:
+            file: filters/individual_numbers.blm
+
+    Each file is a pyprobables 0.7.1 ``BloomFilter.export`` file (see
+    :mod:`quarry.types.bloom`). A relative path resolves against the directory of the config
+    file. Every file is validated here, so a bad filter fails configuration instead of a scan.
+    """
+    if value is None:
+        return {}
+    if type(value) is not dict:
+        raise ConfigurationError("Configuration field 'bloom_filters' must be a mapping")
+    entries = cast(dict[object, object], value)
+    _check_bloom_filter_count(len(entries))
+    filters: dict[str, BloomFilter] = {}
+    for raw_name, entry in entries.items():
+        name = _check_bloom_filter_name(raw_name)
+        owner = f"Bloom filter {name!r}"
+        if type(entry) is not dict:
+            raise ConfigurationError(f"{owner} must be a mapping with only 'file'")
+        fields = cast(dict[object, object], entry)
+        _reject_unknown_fields(fields, {"file"}, owner)
+        file_value = fields.get("file")
+        if not isinstance(file_value, str) or not file_value:
+            raise ConfigurationError(f"{owner} requires a non-empty 'file' string")
+        try:
+            # expanduser raises RuntimeError for an unknown ``~user`` and ValueError for a NUL
+            # in the user name (the password database lookup refuses it).
+            path = Path(_anchor_bloom_filter_path(Path(file_value).expanduser(), config_dir))
+        except _BloomFileError as exc:  # a ValueError, so it is matched first
+            raise ConfigurationError(f"{owner}: {exc}") from exc
+        except (RuntimeError, ValueError) as exc:
+            raise ConfigurationError(f"{owner}: file path cannot be resolved") from exc
+        try:
+            data = _read_bloom_filter_file(path)
+        except FileNotFoundError as exc:
+            raise ConfigurationError(f"{owner}: file not found: {path}") from exc
+        except OSError as exc:
+            reason = exc.strerror or type(exc).__name__
+            raise ConfigurationError(f"{owner}: file unreadable: {path}: {reason}") from exc
+        except _BloomFileError as exc:
+            raise ConfigurationError(f"{owner}: {exc}") from exc
+        except ValueError as exc:  # e.g. an embedded NUL, refused by os.open
+            raise ConfigurationError(f"{owner}: file path is not usable") from exc
+        try:
+            filters[name] = BloomFilter.from_bytes(data)
+        except BloomFilterError as exc:
+            raise ConfigurationError(f"{owner}: {exc}") from exc
+    return filters
+
+
+def _anchor_bloom_filter_path(path: PurePath, config_dir: PurePath) -> PurePath:
+    """Resolve a relative filter path against the configuration directory.
+
+    On Windows ``C:file`` (drive-relative) and ``\\file`` (root-relative) are not absolute, but
+    joining either to the configuration directory replaces its drive or root, so the result would
+    silently depend on the process's current drive or directory. Both are refused. The path
+    flavor is the caller's (native ``Path`` at load time), where POSIX has no such anchors.
+    """
+    if path.is_absolute():
+        return path
+    if path.drive or path.root:
+        raise _BloomFileError(
+            "file path must be absolute or relative to the configuration directory"
+        )
+    return config_dir / path
+
+
+def _read_bloom_filter_file(path: Path) -> bytes:
+    """Read a whole filter file, never more than ``MAX_BLOOM_FILTER_BYTES + 1`` bytes.
+
+    The size is checked on the open descriptor before reading, and the read asks for one byte
+    more than that size, so a file that grows afterwards is detected without reading the rest.
+    Opening is non-blocking so a named pipe is refused instead of waiting for a writer.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        status = os.fstat(fd)
+        if not stat.S_ISREG(status.st_mode):
+            raise _BloomFileError("file is not a regular file")
+        size = status.st_size
+        if size > MAX_BLOOM_FILTER_BYTES:
+            raise _BloomFileError(f"file exceeds the limit of {MAX_BLOOM_FILTER_BYTES} bytes")
+        chunks: list[bytes] = []
+        remaining = size + 1
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    finally:
+        os.close(fd)
+    if remaining <= 0:
+        raise _BloomFileError("file changed size while it was read")
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
 
 
 def _parse_judge_prompts(

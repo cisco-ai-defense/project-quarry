@@ -42,7 +42,7 @@ texts:
     file: policies/policy.txt
 ```
 
-An inline text value also works. A rule reads it with `text_ref("policy")`. Keep policy text and credentials out of logs.
+An inline text value also works. A rule reads it with `text_ref("policy")`. Keep policy text and credentials out of logs. For named Bloom filter files configured under `bloom_filters`, see [Bloom filters](bloom-filters.md).
 
 ## Content transforms
 

@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any
 from quarry.engine.atoms import AtomDomain, is_per_tool_static
 from quarry.engine.decision import artifact_parts, reads, reads_all
 from quarry.engine.matchers import field_text
+from quarry.types.bloom_contract import parse_bloom_atom_key
 from quarry.types.exceptions import InvalidInputError
 
 if TYPE_CHECKING:  # only for typing; no runtime import cycle
@@ -381,6 +382,12 @@ def describe_atom(spec) -> str:
         return f"count({spec.selector}) {spec.op} {number}"
     if predicate == "is_null":
         return f"{subject} is null"
+    if predicate == "bloom_hits":
+        hash_name, name = parse_bloom_atom_key(spec.value_expr_key)
+        return (
+            f"distinct Bloom hits of {_describe_operand(spec)} in {spec.selector} "
+            f'against "{name}" ({hash_name}) {spec.op} {number}'
+        )
     if predicate == "tool_names_all":
         return f"every tool name in {_describe_operand(spec)}"
     if predicate == "regex":
@@ -598,9 +605,9 @@ def _event_content(event: ConversationEvent) -> str | None:
     return None
 
 
-def _tested_text(spec, event: ConversationEvent) -> str | None:
+def _tested_text(spec, event: ConversationEvent, *, quote: bool = True) -> str | None:
     """The text ``spec`` tests on ``event``: the field its ``value_expr_key`` names (for
-    ``c.name``, the tool call's name), else the event's content."""
+    ``c.name``, the tool call's name), else the event's content unless ``quote`` is off."""
     key = spec.value_expr_key or ""
     path = key.split(":", 1)[1] if key.startswith("field:") else ""
     if path:
@@ -610,11 +617,14 @@ def _tested_text(spec, event: ConversationEvent) -> str | None:
             return None
         if text is not None:
             return text
-    return _event_content(event)
+    return _event_content(event) if quote else None
 
 
-def _support_steps(trace: WitnessTrace | None, by_position) -> tuple[list[EvidenceStep], int]:
-    """A match's support: each witness position resolved to its event."""
+def _support_steps(
+    trace: WitnessTrace | None, by_position, *, quote: bool = True
+) -> tuple[list[EvidenceStep], int]:
+    """A match's support: each witness position resolved to its event, with an excerpt of
+    its content unless ``quote`` is off."""
     if trace is None:
         return [], 0
     resolved = [pos for pos in trace.positions if pos in by_position]
@@ -628,7 +638,7 @@ def _support_steps(trace: WitnessTrace | None, by_position) -> tuple[list[Eviden
                 kind=ev.kind.value if hasattr(ev.kind, "value") else str(ev.kind),
                 role=ev.role,
                 tool_name=ev.tool_name,
-                excerpt=_excerpt(_event_content(ev)),
+                excerpt=_excerpt(_event_content(ev)) if quote else None,
             )
         )
     return steps, len(resolved) - len(steps)
@@ -694,6 +704,7 @@ def _atom_evidence(
     by_position: Mapping[int, ConversationEvent],
     source_nodes: tuple[int, ...],
     check: str | None,
+    quote: bool = True,
 ) -> AtomEvidence:
     """One atom's evidence from its record ``entries``. ``candidates`` are the positions it
     can be computed at (``None`` for the boot step); ``tools`` is how many tools a per-tool
@@ -746,7 +757,7 @@ def _atom_evidence(
         status, reason = "unknown", "captured_value"
 
     shown = true_positions if status == "satisfied" else false_positions
-    texts = {p: _tested_text(spec, by_position[p]) for p in shown if p in by_position}
+    texts = {p: _tested_text(spec, by_position[p], quote=quote) for p in shown if p in by_position}
     excerpts = tuple(
         (p, text)
         for p in shown[:_MAX_EXCERPTS_PER_ATOM]
@@ -810,7 +821,11 @@ def build_evidence(
     """
     events = evaluation_input.events
     by_position = {event.position: event for event in events}
-    steps, omitted_steps = _support_steps(trace if matched else None, by_position)
+    # An atom that retains no provenance (``evidence_policy="none"``, a Bloom count) answers
+    # from message text the rule must not repeat, so no excerpt quotes a whole message: the
+    # support keeps its positions, and only an explicitly tested field is excerpted.
+    quote = all(spec.evidence_policy != "none" for spec in artifact.atom_specs.values())
+    steps, omitted_steps = _support_steps(trace if matched else None, by_position, quote=quote)
 
     parts = artifact_parts(artifact)
     tool_body_atoms = {atom_id for body in parts.tool_bodies.values() for atom_id in body}
@@ -847,6 +862,7 @@ def build_evidence(
                 by_position=by_position,
                 source_nodes=source_nodes.get(atom_id, ()),
                 check=checks.get(atom_id),
+                quote=quote,
             )
         )
     # The atoms an author acts on first: false, then unknown, then no candidates, then

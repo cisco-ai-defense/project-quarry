@@ -64,3 +64,69 @@ def test_authored_regex_is_absent_from_rejection_logs(captured_app_logs) -> None
         RegexCache().compile(pattern)
 
     assert sentinel not in "\n".join(captured_app_logs)
+
+
+def test_bloom_candidates_are_absent_from_scan_logs(captured_app_logs, monkeypatch) -> None:
+    import quarry.engine.oracle as oracle_module
+    from quarry.config import QuarryConfig
+    from quarry.scanner import DSLScanner
+    from quarry.types.bloom import BloomFilter
+    from tests.unit.bloom_reference import build_filter
+
+    a, b, c = "000000000001", "000000000002", "000000000003"
+    refused = "000000000009"  # the candidate the lookup cap refuses below
+    rule = (
+        'rule "Numbers"\nstrings:\n    $candidate = "\\b[0-9]{12}\\b" regex\ncondition:\n'
+        '    bloom_hits_at_least(messages, $candidate, "individual_numbers", 3)\n'
+    )
+    bloom_scanner = DSLScanner(
+        QuarryConfig(
+            quarry_rule_texts=(rule,),
+            config_version=2,
+            bloom_filters={"individual_numbers": BloomFilter.from_bytes(build_filter([a, b, c]))},
+        ),
+        verbose=True,
+    )
+
+    def history(*turns):
+        return {"messages": [{"role": "user", "content": text} for text in turns]}
+
+    for conversation in (history(a, b, c), history(a, b)):
+        bloom_scanner.scan_data(conversation, enable_explain=True)
+    monkeypatch.setattr(oracle_module, "MAX_BLOOM_LOOKUPS", 4)
+    negatives = " ".join(f"{n:012d}" for n in range(5, 12))
+    result = bloom_scanner.scan_data(history(negatives, a, b, c), enable_explain=True)
+
+    assert result.completion_state == "incomplete"
+    assert captured_app_logs
+    assert not any(
+        candidate in record
+        for record in captured_app_logs
+        for candidate in (a, b, c, refused, "000000000005")
+    )
+
+
+def test_an_over_length_bloom_candidate_is_absent_from_scan_logs(captured_app_logs) -> None:
+    from quarry.config import QuarryConfig
+    from quarry.scanner import DSLScanner
+    from quarry.types.bloom import BloomFilter
+    from tests.unit.bloom_reference import build_filter
+
+    too_long = "SYNTHETICPRIVATE" * 65  # 1040 characters, over the 1024-character limit
+    rule = (
+        'rule "Long"\nstrings:\n    $candidate = "[A-Z]+" regex\ncondition:\n'
+        '    bloom_hits_at_least(messages, $candidate, "f", 1, "default_sha256")\n'
+    )
+    bloom = BloomFilter.from_bytes(build_filter([too_long], hash_name="default_sha256"))
+    scanner = DSLScanner(
+        QuarryConfig(quarry_rule_texts=(rule,), config_version=2, bloom_filters={"f": bloom}),
+        verbose=True,
+    )
+    result = scanner.scan_data(
+        {"messages": [{"role": "user", "content": f"x {too_long}"}]}, enable_explain=True
+    )
+
+    assert result.completion_state == "incomplete"
+    assert captured_app_logs
+    assert not any("SYNTHETICPRIVATE" in record for record in captured_app_logs)
+    assert "SYNTHETICPRIVATE" not in repr(result)

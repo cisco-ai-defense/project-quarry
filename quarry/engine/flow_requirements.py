@@ -45,6 +45,8 @@ def _static_values(
         if spec.parameter_names
         or spec.cost not in {Cost.PURE, Cost.DECODE}
         or spec.predicate == "closed"
+        # A conversation-wide count is never read by the preflight.
+        or spec.predicate == "bloom_hits"
     }
 
     class StaticOracle:
@@ -153,7 +155,7 @@ def cross_source_flow_has_candidates(
         for atom_id, spec in specs.items()
         if spec.parameter_names
         or spec.cost not in {Cost.PURE, Cost.DECODE}
-        or spec.predicate in {"closed", "tool_quantifier"}
+        or spec.predicate in {"closed", "tool_quantifier", "bloom_hits"}
     }
 
     def possible(candidate: FlowCandidate) -> bool:
