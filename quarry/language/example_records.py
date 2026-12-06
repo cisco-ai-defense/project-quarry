@@ -627,6 +627,17 @@ condition:
         backend_required=True,
     ),
     ExampleRecord(
+        id="example:bloom-hits-sha256",
+        rule_text="""rule "Multiple listed Individual Numbers, SHA-256 filter"
+strings:
+    $candidate = "\\b[0-9]{12}\\b" regex
+condition:
+    bloom_hits_at_least(messages, $candidate, "individual_numbers", 3, "default_sha256")
+""",
+        covered_item_ids=("compiler_form:bloom_hits_at_least",),
+        backend_required=True,
+    ),
+    ExampleRecord(
         id="example:content-transform",
         rule_text="""rule "Normalized model input"
 condition:

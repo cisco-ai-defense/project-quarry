@@ -40,11 +40,11 @@ def _load(tmp_path, entry):
 
 def test_a_filter_file_is_loaded_relative_to_the_configuration(tmp_path):
     (tmp_path / "filters").mkdir()
-    (tmp_path / "filters" / "numbers.qbf").write_bytes(build_filter(["000000000001"]))
+    (tmp_path / "filters" / "numbers.blm").write_bytes(build_filter(["000000000001"]))
     config = QuarryConfig.from_mapping(
-        _document(tmp_path, {"file": "filters/numbers.qbf"}), tmp_path, require_rules=False
+        _document(tmp_path, {"file": "filters/numbers.blm"}), tmp_path, require_rules=False
     )
-    assert config.bloom_filters["individual_numbers"].contains("000000000001")
+    assert config.bloom_filters["individual_numbers"].contains("000000000001", "default_fnv_1a")
     with pytest.raises(TypeError):
         config.bloom_filters["other"] = None  # read-only mapping
 
@@ -57,43 +57,43 @@ def test_a_host_can_supply_a_parsed_filter_directly():
 @pytest.mark.parametrize(
     ("entry", "message"),
     [
-        ({"file": "missing.qbf"}, "individual_numbers"),
-        ({"file": "bad.qbf"}, "magic"),
+        ({"file": "missing.blm"}, "individual_numbers"),
+        ({"file": "bad.blm"}, "estimated elements"),
         ({}, "file"),
-        ({"file": "ok.qbf", "k": 3}, "k"),
-        ("ok.qbf", "mapping"),
+        ({"file": "ok.blm", "k": 3}, "k"),
+        ("ok.blm", "mapping"),
         ({"file": 7}, "file"),
     ],
 )
 def test_a_bad_filter_entry_fails_configuration(tmp_path, entry, message):
-    (tmp_path / "ok.qbf").write_bytes(build_filter(["a"]))
-    (tmp_path / "bad.qbf").write_bytes(b"NOTBLOOM" + bytes(44))
+    (tmp_path / "ok.blm").write_bytes(build_filter(["a"]))
+    (tmp_path / "bad.blm").write_bytes(b"NOTBLOOM" + bytes(44))
     with pytest.raises(ConfigurationError, match=message):
         QuarryConfig.from_mapping(_document(tmp_path, entry), tmp_path, require_rules=False)
 
 
 def test_filter_names_and_count_are_bounded(tmp_path):
-    (tmp_path / "ok.qbf").write_bytes(build_filter(["a"]))
+    (tmp_path / "ok.blm").write_bytes(build_filter(["a"]))
     for name in ("bad name", "x" * 65):
         with pytest.raises(ConfigurationError, match="name"):
             QuarryConfig.from_mapping(
-                {"bloom_filters": {name: {"file": "ok.qbf"}}}, tmp_path, require_rules=False
+                {"bloom_filters": {name: {"file": "ok.blm"}}}, tmp_path, require_rules=False
             )
-    many = {f"f{i}": {"file": "ok.qbf"} for i in range(17)}
+    many = {f"f{i}": {"file": "ok.blm"} for i in range(17)}
     with pytest.raises(ConfigurationError, match="at most 16"):
         QuarryConfig.from_mapping({"bloom_filters": many}, tmp_path, require_rules=False)
 
 
 def test_a_non_filter_value_is_rejected_on_direct_construction():
     with pytest.raises(ConfigurationError):
-        QuarryConfig(bloom_filters={"x": b"QRYBLOOM"})
+        QuarryConfig(bloom_filters={"x": b"not a filter"})
 
 
 def test_a_configuration_error_does_not_echo_file_content(tmp_path):
-    (tmp_path / "bad.qbf").write_bytes(b"SECRETXX" + bytes(44))
+    (tmp_path / "bad.blm").write_bytes(b"SECRETXX" + bytes(44))
     with pytest.raises(ConfigurationError) as caught:
         QuarryConfig.from_mapping(
-            _document(tmp_path, {"file": "bad.qbf"}), tmp_path, require_rules=False
+            _document(tmp_path, {"file": "bad.blm"}), tmp_path, require_rules=False
         )
     assert "SECRETXX" not in str(caught.value)
 
@@ -102,8 +102,8 @@ def test_a_configuration_error_does_not_echo_file_content(tmp_path):
 
 
 def test_the_largest_name_and_count_are_accepted(tmp_path):
-    (tmp_path / "ok.qbf").write_bytes(build_filter(["a"]))
-    block = {("x" * 64 if i == 0 else f"f{i}"): {"file": "ok.qbf"} for i in range(16)}
+    (tmp_path / "ok.blm").write_bytes(build_filter(["a"]))
+    block = {("x" * 64 if i == 0 else f"f{i}"): {"file": "ok.blm"} for i in range(16)}
     config = QuarryConfig.from_mapping({"bloom_filters": block}, tmp_path, require_rules=False)
     assert len(config.bloom_filters) == 16
 
@@ -114,7 +114,7 @@ def test_an_absent_or_null_block_configures_no_filters(tmp_path):
     assert dict(config.bloom_filters) == {}
 
 
-@pytest.mark.parametrize("block", [[], "numbers.qbf", {"individual_numbers": ["numbers.qbf"]}])
+@pytest.mark.parametrize("block", [[], "numbers.blm", {"individual_numbers": ["numbers.blm"]}])
 def test_a_block_or_entry_that_is_not_a_mapping_is_rejected(tmp_path, block):
     with pytest.raises(ConfigurationError, match="mapping"):
         QuarryConfig.from_mapping({"bloom_filters": block}, tmp_path, require_rules=False)
@@ -124,7 +124,7 @@ def test_a_subclass_instance_is_rejected_on_direct_construction():
     class Lookalike(BloomFilter):
         __slots__ = ()
 
-        def contains(self, candidate: str) -> bool:
+        def contains(self, candidate: str, hash_name: str) -> bool:
             return True
 
     with pytest.raises(ConfigurationError, match="BloomFilter"):
@@ -176,30 +176,34 @@ def _cap(monkeypatch, limit):
 
 def test_a_file_at_the_size_limit_loads(tmp_path, monkeypatch):
     data = build_filter(["a"])
-    (tmp_path / "ok.qbf").write_bytes(data)
+    (tmp_path / "ok.blm").write_bytes(data)
     _cap(monkeypatch, len(data))
-    assert _load(tmp_path, {"file": "ok.qbf"}).bloom_filters["individual_numbers"].contains("a")
+    assert (
+        _load(tmp_path, {"file": "ok.blm"})
+        .bloom_filters["individual_numbers"]
+        .contains("a", "default_fnv_1a")
+    )
 
 
 def test_a_file_over_the_size_limit_is_refused_before_reading(tmp_path, monkeypatch, read_sizes):
     data = build_filter(["a"])
-    (tmp_path / "ok.qbf").write_bytes(data)
+    (tmp_path / "ok.blm").write_bytes(data)
     _cap(monkeypatch, len(data) - 1)
     with pytest.raises(ConfigurationError, match="individual_numbers.*limit"):
-        _load(tmp_path, {"file": "ok.qbf"})
+        _load(tmp_path, {"file": "ok.blm"})
     assert read_sizes == []
 
 
 def test_a_small_file_is_read_without_a_limit_sized_buffer(tmp_path, read_sizes):
     data = build_filter(["a"])
-    (tmp_path / "ok.qbf").write_bytes(data)
-    _load(tmp_path, {"file": "ok.qbf"})
+    (tmp_path / "ok.blm").write_bytes(data)
+    _load(tmp_path, {"file": "ok.blm"})
     assert read_sizes and max(read_sizes) <= len(data) + 1
 
 
 def test_a_file_that_grows_after_the_size_check_is_refused(tmp_path, monkeypatch, read_sizes):
     data = build_filter(["a"])
-    path = tmp_path / "ok.qbf"
+    path = tmp_path / "ok.blm"
     path.write_bytes(data)
     real_fstat = os.fstat
 
@@ -211,7 +215,7 @@ def test_a_file_that_grows_after_the_size_check_is_refused(tmp_path, monkeypatch
 
     monkeypatch.setattr(config_module.os, "fstat", fstat_then_grow)
     with pytest.raises(ConfigurationError, match="individual_numbers.*changed"):
-        _load(tmp_path, {"file": "ok.qbf"})
+        _load(tmp_path, {"file": "ok.blm"})
     assert sum(read_sizes) <= 2 * (len(data) + 1)
     assert max(read_sizes) <= len(data) + 1
 
@@ -225,16 +229,16 @@ def test_a_directory_is_not_read_as_a_filter(tmp_path, read_sizes):
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes need POSIX")
 def test_a_named_pipe_is_refused_without_blocking(tmp_path, read_sizes):
-    os.mkfifo(tmp_path / "pipe.qbf")
+    os.mkfifo(tmp_path / "pipe.blm")
     with pytest.raises(ConfigurationError, match="individual_numbers"):
-        _load(tmp_path, {"file": "pipe.qbf"})
+        _load(tmp_path, {"file": "pipe.blm"})
     assert read_sizes == []
 
 
-def test_an_empty_file_is_a_truncated_header(tmp_path):
-    (tmp_path / "empty.qbf").write_bytes(b"")
-    with pytest.raises(ConfigurationError, match="individual_numbers.*header"):
-        _load(tmp_path, {"file": "empty.qbf"})
+def test_an_empty_file_is_truncated(tmp_path):
+    (tmp_path / "empty.blm").write_bytes(b"")
+    with pytest.raises(ConfigurationError, match="individual_numbers.*truncated"):
+        _load(tmp_path, {"file": "empty.blm"})
 
 
 # --- Fix round 1 -------------------------------------------------------------------------
@@ -256,7 +260,7 @@ class _DeceptiveFilters(dict):
 
 def test_direct_construction_validates_the_stored_snapshot():
     parsed = BloomFilter.from_bytes(build_filter(["a"]))
-    deceptive = _DeceptiveFilters({"x": parsed}, {"x": b"QRYBLOOM"})
+    deceptive = _DeceptiveFilters({"x": parsed}, {"x": b"not a filter"})
     with pytest.raises(ConfigurationError, match="BloomFilter"):
         QuarryConfig(bloom_filters=deceptive)
 
@@ -270,7 +274,7 @@ def test_direct_construction_counts_the_stored_snapshot():
 
 @pytest.mark.parametrize(
     "file",
-    ["bad\x00name.qbf", "~quarry-no-such-user-7f3a/numbers.qbf", "~bad\x00user/filter.qbf"],
+    ["bad\x00name.blm", "~quarry-no-such-user-7f3a/numbers.blm", "~bad\x00user/filter.blm"],
     ids=["embedded-nul", "unknown-home", "nul-in-home"],
 )
 def test_an_unusable_file_path_is_a_named_configuration_error(tmp_path, file, read_sizes):
@@ -279,7 +283,7 @@ def test_an_unusable_file_path_is_a_named_configuration_error(tmp_path, file, re
     assert read_sizes == []
 
 
-@pytest.mark.parametrize("file", ["C:numbers.qbf", "\\numbers.qbf", "/numbers.qbf"])
+@pytest.mark.parametrize("file", ["C:numbers.blm", "\\numbers.blm", "/numbers.blm"])
 def test_a_windows_path_anchored_outside_the_configuration_is_rejected(file):
     # Drive-relative and root-relative paths are not absolute, yet joining them to the
     # configuration directory would silently replace its drive or root.
@@ -290,9 +294,9 @@ def test_a_windows_path_anchored_outside_the_configuration_is_rejected(file):
 @pytest.mark.parametrize(
     ("file", "expected"),
     [
-        ("filters\\numbers.qbf", "D:/cfg/filters/numbers.qbf"),
-        ("C:\\data\\numbers.qbf", "C:/data/numbers.qbf"),
-        ("\\\\server\\share\\numbers.qbf", "//server/share/numbers.qbf"),
+        ("filters\\numbers.blm", "D:/cfg/filters/numbers.blm"),
+        ("C:\\data\\numbers.blm", "C:/data/numbers.blm"),
+        ("\\\\server\\share\\numbers.blm", "//server/share/numbers.blm"),
     ],
 )
 def test_a_windows_relative_or_fully_absolute_path_is_kept(file, expected):

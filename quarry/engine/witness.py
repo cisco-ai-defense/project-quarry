@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any
 from quarry.engine.atoms import AtomDomain, is_per_tool_static
 from quarry.engine.decision import artifact_parts, reads, reads_all
 from quarry.engine.matchers import field_text
+from quarry.types.bloom import parse_bloom_atom_key
 from quarry.types.exceptions import InvalidInputError
 
 if TYPE_CHECKING:  # only for typing; no runtime import cycle
@@ -382,10 +383,10 @@ def describe_atom(spec) -> str:
     if predicate == "is_null":
         return f"{subject} is null"
     if predicate == "bloom_hits":
-        name = spec.value_expr_key.removeprefix("bloom:")
+        hash_name, name = parse_bloom_atom_key(spec.value_expr_key)
         return (
             f"distinct Bloom hits of {_describe_operand(spec)} in {spec.selector} "
-            f'against "{name}" {spec.op} {number}'
+            f'against "{name}" ({hash_name}) {spec.op} {number}'
         )
     if predicate == "tool_names_all":
         return f"every tool name in {_describe_operand(spec)}"

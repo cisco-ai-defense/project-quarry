@@ -1,0 +1,5 @@
+rule "Multiple listed Individual Numbers, SHA-256 filter"
+strings:
+    $candidate = "\b[0-9]{12}\b" regex
+condition:
+    bloom_hits_at_least(messages, $candidate, "individual_numbers", 3, "default_sha256")

@@ -71,6 +71,7 @@ from quarry.policy import CompiledPolicy, _canonical_sha256
 from quarry.rule_versioning import check_rule_compatibility
 from quarry.scanner import DSLScanner
 from quarry.types.adapter_transforms import adapter_transform_reference_parts
+from quarry.types.bloom import bloom_atom_key, parse_bloom_atom_key
 from quarry.types.exceptions import RuleCompatibilityError
 from quarry.types.parameters import ParameterSpec, validate_parameter_values
 from quarry.types.rules import DSLRule
@@ -1268,8 +1269,9 @@ def _called_rules_count_bloom_hits(artifact: CompiledRuleArtifact) -> bool:
 def _check_bloom_atoms(artifact: CompiledRuleArtifact) -> None:
     """Accept a ``bloom_hits`` atom only in the exact shape the compiler emits.
 
-    The oracle trusts that shape (one RE2 pattern, an integral threshold, no evidence), so a
-    document cannot hand it a different count, operator, surface or evidence policy.
+    The oracle trusts that shape (one RE2 pattern, an integral threshold, no evidence, a key
+    ``bloom:{hash_name}:{filter}`` with a supported hash name), so a document cannot hand it
+    a different count, operator, surface, hash or evidence policy.
     """
 
     surfaces = surface_names(domain="event", model_input=True)
@@ -1278,10 +1280,12 @@ def _check_bloom_atoms(artifact: CompiledRuleArtifact) -> None:
             continue
         name = f"rule.artifact.atom_specs[{atom_id}]"
         number = spec.number
+        try:
+            hash_name, filter_name = parse_bloom_atom_key(spec.value_expr_key)
+        except ValueError:
+            raise _fail(f"{name} is not a Bloom filter count the compiler produces") from None
         if not (
             spec.selector in surfaces
-            and spec.value_expr_key.startswith("bloom:")
-            and spec.value_expr_key != "bloom:"
             and len(spec.patterns) == 1
             and isinstance(spec.patterns[0], str)
             and type(number) is float
@@ -1292,7 +1296,7 @@ def _check_bloom_atoms(artifact: CompiledRuleArtifact) -> None:
         expected = make_atom(
             domain=AtomDomain.STATIC,
             selector=spec.selector,
-            value_expr_key=spec.value_expr_key,
+            value_expr_key=bloom_atom_key(filter_name, hash_name),
             predicate="bloom_hits",
             patterns=spec.patterns,
             string_semantics=StringSemantics(is_regex=True),

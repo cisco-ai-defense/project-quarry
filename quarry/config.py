@@ -1738,10 +1738,11 @@ def _parse_bloom_filters(value: object, config_dir: Path) -> dict[str, BloomFilt
 
         bloom_filters:
           individual_numbers:
-            file: filters/individual_numbers.qbf
+            file: filters/individual_numbers.blm
 
-    A relative path resolves against the directory of the config file. Every file is validated
-    here, so a bad filter fails configuration instead of a scan.
+    Each file is a pyprobables 0.7.1 ``BloomFilter.export`` file (see
+    :mod:`quarry.types.bloom`). A relative path resolves against the directory of the config
+    file. Every file is validated here, so a bad filter fails configuration instead of a scan.
     """
     if value is None:
         return {}

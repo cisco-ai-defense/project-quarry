@@ -57,7 +57,7 @@ def test_the_rule_loads_as_one_conversation_wide_atom():
         "bloom_hits",
     )
     assert (spec.value_expr_key, spec.patterns, spec.op, spec.number) == (
-        "bloom:individual_numbers",
+        "bloom:default_fnv_1a:individual_numbers",
         (r"\b[0-9]{12}\b",),
         ">=",
         3.0,
@@ -66,9 +66,51 @@ def test_the_rule_loads_as_one_conversation_wide_atom():
     assert scanner.resource_requirements["bloom_filters"] == {"individual_numbers"}
 
 
+def _atom(rule):
+    scanner = DSLScanner(_config(rule, individual_numbers=build_filter([])))
+    (spec,) = scanner.compiled_rules["Numbers"].atom_specs.values()
+    return spec
+
+
+def test_an_omitted_hash_name_is_the_upstream_default():
+    omitted = _atom(RULE)
+    explicit = _atom(RULE.replace(", 3)", ', 3, "default_fnv_1a")'))
+    assert explicit == omitted
+    assert explicit.atom_id == omitted.atom_id
+
+
+def test_a_call_differing_only_in_hash_name_is_another_atom():
+    fnv = _atom(RULE)
+    sha = _atom(RULE.replace(", 3)", ', 3, "default_sha256")'))
+    assert sha.value_expr_key == "bloom:default_sha256:individual_numbers"
+    assert sha.atom_id != fnv.atom_id
+    sha_call = CALL.replace(", 3)", ', 3, "default_sha256")')
+    both = _with_condition(f"{CALL} and {sha_call}")
+    scanner = DSLScanner(_config(both, individual_numbers=build_filter([])))
+    keys = {spec.value_expr_key for spec in scanner.compiled_rules["Numbers"].atom_specs.values()}
+    assert keys == {
+        "bloom:default_fnv_1a:individual_numbers",
+        "bloom:default_sha256:individual_numbers",
+    }
+    assert scanner.resource_requirements["bloom_filters"] == {"individual_numbers"}
+
+
+def test_an_unknown_hash_name_lists_the_supported_names():
+    with pytest.raises(RuleError, match="default_fnv_1a.*default_sha256"):
+        DSLScanner(
+            _config(RULE.replace(", 3)", ', 3, "md5")'), individual_numbers=build_filter([]))
+        )
+
+
 def test_an_unregistered_filter_fails_to_load():
     with pytest.raises(ResourcePreparationError, match="individual_numbers"):
         DSLScanner(_config(other=build_filter([])))
+
+
+def test_an_unregistered_filter_named_with_a_hash_fails_to_load():
+    rule = RULE.replace(", 3)", ', 3, "default_sha256")')
+    with pytest.raises(ResourcePreparationError, match="individual_numbers"):
+        DSLScanner(_config(rule, other=build_filter([])))
 
 
 def test_a_rule_without_the_condition_requires_no_filter():
@@ -107,11 +149,19 @@ def test_each_message_surface_is_accepted(surface):
         (r'"\b[0-9]{12}\b" regex', '["a", "b"] regex'),
         ('"individual_numbers"', "messages"),
         (", 3)", ", 0)"),
+        (", 3)", ", -1)"),
         (", 3)", ", 10001)"),
         (", 3)", ", 2.5)"),
         (", 3)", ", true)"),
         (", 3)", ")"),
         (", 3)", ", 3, 4)"),
+        (", 3)", ', 3, "default_md5")'),
+        (", 3)", ', 3, "fnv_1a")'),
+        (", 3)", ', 3, "DEFAULT_FNV_1A")'),
+        (", 3)", ', 3, "")'),
+        (", 3)", ", 3, messages)"),
+        (", 3)", ", 3, $candidate)"),
+        (", 3)", ', 3, "default_fnv_1a", "default_fnv_1a")'),
         ("bloom_hits_at_least(", 'user_said("x") before bloom_hits_at_least('),
     ],
 )
@@ -235,7 +285,7 @@ def test_the_rule_has_no_quality_warning_and_a_readable_description():
     (spec,) = artifact.atom_specs.values()
     assert describe_atom(spec) == (
         r'distinct Bloom hits of ["\b[0-9]{12}\b"] in messages against '
-        '"individual_numbers" >= 3'
+        '"individual_numbers" (default_fnv_1a) >= 3'
     )
 
 

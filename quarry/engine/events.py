@@ -203,7 +203,8 @@ class StaticEnvironment:
     tool_count: int | None = None
     extension_state: dict[str, Any] = field(default_factory=dict)
     missing_extension_states: frozenset[str] = frozenset()
-    # Named Bloom filters (objects with ``contains(str) -> bool``) from the configuration.
+    # Named Bloom filters (objects with ``contains(candidate: str, hash_name: str) -> bool``)
+    # from the configuration.
     bloom_filters: Mapping[str, Any] = field(default_factory=dict)
 
     def has_tool(self, name: str) -> bool:

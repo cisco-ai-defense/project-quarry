@@ -85,6 +85,7 @@ from quarry.types.adapter_transforms import (
     adapter_transform_reference,
     adapter_transform_reference_parts,
 )
+from quarry.types.bloom import BLOOM_HASH_NAMES, DEFAULT_BLOOM_HASH, bloom_atom_key
 
 # Adapter/compiler tier: importing the rule AST is allowed and expected here.
 from quarry.types.dsl import (
@@ -3126,7 +3127,7 @@ class _Compiler:
         name="bloom_hits_at_least",
         return_type="boolean",
         allowed_uses=(Use.CONDITION,),
-        syntax='bloom_hits_at_least(messages, $pattern, "filter", n)',
+        syntax='bloom_hits_at_least(messages, $pattern, "filter", n, ["hash_name"])',
     )
     def _compile_bloom_hits_at_least(
         self,
@@ -3151,6 +3152,15 @@ class _Compiler:
                 maximum=BLOOM_MAX_THRESHOLD,
             ),
         ],
+        hash_name: Annotated[
+            object,
+            DSLParameter(
+                accepted_types=("string",),
+                literal_only=True,
+                required=False,
+                allowed_values=BLOOM_HASH_NAMES,
+            ),
+        ] = DEFAULT_BLOOM_HASH,
     ) -> T.Formula:
         """Return whether at least `n` distinct matches of a declared regex string test positive in a configured Bloom filter.
 
@@ -3159,6 +3169,13 @@ class _Compiler:
         `messages` is one of the message surfaces, unsliced. `pattern` is a single string
         declared with the `regex` modifier and no other. A positive lookup is a Bloom filter
         answer, not proof that the text belongs to the original set.
+
+        `"filter"` names a configured filter file written by pyprobables 0.7.1
+        `BloomFilter.export`. `hash_name` names the hash function that built it, spelled as
+        upstream spells it: `default_fnv_1a` (upstream's default, used when it is omitted) or
+        `default_sha256`. The file does not record its hash function, so a name that does not
+        match the producer is not detected and its members test negative. A match longer than
+        1024 characters is not looked up: the scan reports an evaluation limit, not a miss.
 
         The count covers every message in the scanned conversation and names none of them in
         evidence. Combine it with other conditions only through `and`, `or` and `not`; it
@@ -3189,11 +3206,18 @@ class _Compiler:
                 "bloom_hits_at_least() n must be an integer literal from 1 through "
                 f"{BLOOM_MAX_THRESHOLD}"
             )
+        if isinstance(hash_name, Literal):
+            hash_name = hash_name.value
+        if not (isinstance(hash_name, str) and hash_name in BLOOM_HASH_NAMES):
+            raise UnsupportedConstruct(
+                "bloom_hits_at_least() hash_name must be a string literal, one of: "
+                + ", ".join(BLOOM_HASH_NAMES)
+            )
         self.has_static = True
         spec = make_atom(
             domain=AtomDomain.STATIC,
             selector=messages.name,
-            value_expr_key=f"bloom:{filter_name.value}",
+            value_expr_key=bloom_atom_key(filter_name.value, hash_name),
             predicate="bloom_hits",
             patterns=patterns,
             string_semantics=semantics,
@@ -3421,9 +3445,10 @@ class _Compiler:
             self.temporal = True
             return self._has_sequence_formula([self._lit(a) for a in fc.args])
         if name == "bloom_hits_at_least":
-            if len(fc.args) != 4:
+            if len(fc.args) not in (4, 5):
                 raise UnsupportedConstruct(
-                    'bloom_hits_at_least() takes (messages, $pattern, "filter", n)'
+                    'bloom_hits_at_least() takes (messages, $pattern, "filter", n) '
+                    'or (messages, $pattern, "filter", n, "hash_name")'
                 )
             return self._compile_bloom_hits_at_least(*fc.args)
         raise UnsupportedConstruct(f"top-level function {name}()")

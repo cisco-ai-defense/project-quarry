@@ -17,6 +17,7 @@
 """Bloom filters in decision-report provenance and off-path explanation reasons."""
 
 import asyncio
+import hashlib
 
 import pytest
 
@@ -26,6 +27,7 @@ from quarry.decision_report import path_report, report_tree, scanner_digests
 from quarry.policy import compile_policy
 from quarry.types.bloom import BloomFilter
 from tests.unit.bloom_reference import build_filter
+from tests.unit.test_bloom_filter import FIXTURES, GOLDENS, MANIFEST
 
 A, B, C = "000000000001", "000000000002", "000000000003"
 TWO = r"""rule "Numbers"
@@ -134,3 +136,37 @@ def test_an_off_path_count_within_the_limit_is_explored(monkeypatch, limit):
     (evidence,) = result.explanations
     (atom,) = [a for a in evidence.to_dict()["atoms"] if "Bloom" in a["atom"]]
     assert atom["status"] == "satisfied" and atom["explored"]
+
+
+def test_the_manifest_records_each_golden_file_and_its_producer():
+    assert MANIFEST["producer"]["package"] == "pyprobables"
+    assert MANIFEST["producer"]["version"] == "0.7.1"
+    assert MANIFEST["producer"]["byteorder"] == "little"
+    files = sorted(path.name for path in FIXTURES.glob("*.blm"))
+    assert files == sorted(GOLDENS)
+    for name, entry in GOLDENS.items():
+        data = (FIXTURES / name).read_bytes()
+        assert (hashlib.sha256(data).hexdigest(), len(data)) == (entry["sha256"], entry["size"])
+
+
+@pytest.mark.parametrize("name", sorted(GOLDENS))
+def test_the_reference_builder_reproduces_each_upstream_golden(name):
+    entry = GOLDENS[name]
+    rebuilt = build_filter(
+        entry["members"],
+        est_elements=entry["est_elements"],
+        false_positive_rate=entry["false_positive_rate"],
+        hash_name=entry["hash_name"],
+    )
+    assert rebuilt == (FIXTURES / name).read_bytes()
+
+
+def test_the_config_digest_covers_the_hash_each_rule_reads():
+    sha = TWO.replace('"second", 1)', '"second", 1, "default_sha256")')
+    conversation = history(C)
+    _, fnv_path, _ = _report(TWO, _runtime(), conversation)
+    _, sha_path, _ = _report(sha, _runtime(), conversation)
+    assert sha_path["config_sha256"] != fnv_path["config_sha256"]
+    explicit = TWO.replace('"second", 1)', '"second", 1, "default_fnv_1a")')
+    _, explicit_path, _ = _report(explicit, _runtime(), conversation)  # labels differ
+    assert explicit_path["config_sha256"] == fnv_path["config_sha256"]

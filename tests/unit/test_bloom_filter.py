@@ -14,92 +14,208 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for the versioned Bloom filter artifact."""
+"""Tests for reading pyprobables 0.7.1 ``BloomFilter.export`` files."""
 
 import copy
 import dataclasses
+import json
 import struct
+from pathlib import Path
 
 import pytest
 
 import quarry.types.bloom as bloom_module
-from quarry.types.bloom import BloomFilter, BloomFilterError
-from tests.unit.bloom_reference import build_filter
+from quarry.types.bloom import (
+    BLOOM_HASH_NAMES,
+    DEFAULT_BLOOM_HASH,
+    BloomFilter,
+    BloomFilterError,
+    bloom_atom_key,
+    parse_bloom_atom_key,
+)
+from tests.unit.bloom_reference import FOOTER, build_filter, sizing
 
-GOLDEN = bytes.fromhex(
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "bloom"
+MANIFEST = json.loads((FIXTURES / "manifest.json").read_text(encoding="ascii"))
+GOLDENS = {entry["file"]: entry for entry in MANIFEST["fixtures"]}
+NUMBERS = (FIXTURES / "numbers-fnv.blm").read_bytes()  # n=10, fpr=0.05: m=63, k=4
+# The unshipped QRYBLOOM version 1 file this format replaces (m=256, k=4).
+QRYBLOOM = bytes.fromhex(
     "515259424c4f4f4d010104000001000000000000"
     "2000080080240008020000000000040000000001000401410000008020000010"
-)  # m=256, k=4, members 000000000001..000000000004
-
-
-def test_the_reference_builder_reproduces_the_golden_file():
-    assert build_filter([f"{n:012d}" for n in range(1, 5)]) == GOLDEN
-
-
-def test_a_golden_file_answers_membership():
-    f = BloomFilter.from_bytes(GOLDEN)
-    assert (f.hash_count, f.bit_count, len(f.bits)) == (4, 256, 32)
-    assert f.sha256 == "33b9d75dd60bfec3ec28d830a52e2c7b19270a85f9682f8a600e7ce7d59bafea"
-    assert all(f.contains(f"{n:012d}") for n in range(1, 5))
-    assert not any(f.contains(f"{n:012d}") for n in range(5, 13))
-    assert not f.contains("1")  # leading zeros are part of the string
-
-
-@pytest.mark.parametrize(
-    ("candidate", "m", "expected"),
-    [
-        ("000000000001", 1000, [951, 642, 717, 792, 867, 942, 17]),  # h1 + i*h2 wraps 2^64
-        ("000000000002", 1000, [498, 923, 348, 389, 814, 239, 280]),  # raw h2 is even
-        ("あ", 1000, [892, 799, 706, 229, 136, 43, 950]),  # UTF-8
-        ("123456789012", 1024, [810, 765, 720, 675, 630, 585, 540]),
-    ],
 )
-def test_exactly_the_layout_bits_decide_membership(candidate, m, expected):
-    body = bytearray(m // 8)
-    for j in expected:
-        body[j >> 3] |= 1 << (j & 7)
-    header = b"QRYBLOOM" + bytes([1, 1]) + struct.pack("<H", 7) + struct.pack("<Q", m)
-    assert BloomFilter.from_bytes(header + bytes(body)).contains(candidate)
-    for j in expected:  # clearing any one bit makes it absent
-        cleared = bytearray(body)
-        cleared[j >> 3] &= ~(1 << (j & 7)) & 0xFF
-        assert not BloomFilter.from_bytes(header + bytes(cleared)).contains(candidate)
+
+
+def golden(name: str) -> tuple[BloomFilter, dict]:
+    return BloomFilter.from_bytes((FIXTURES / name).read_bytes()), GOLDENS[name]
+
+
+def test_the_hash_names_are_upstream_built_ins_and_fnv_is_the_default():
+    assert BLOOM_HASH_NAMES == ("default_fnv_1a", "default_sha256")
+    assert DEFAULT_BLOOM_HASH == "default_fnv_1a"
+
+
+@pytest.mark.parametrize("name", sorted(GOLDENS))
+def test_an_upstream_golden_parses_to_its_recorded_shape(name):
+    parsed, entry = golden(name)
+    assert (parsed.bit_count, parsed.hash_count) == (entry["bit_count"], entry["hash_count"])
+    assert len(parsed.bits) == (entry["bit_count"] + 7) // 8 == entry["size"] - 20
+    assert parsed.sha256 == entry["sha256"]
+
+
+@pytest.mark.parametrize("name", sorted(GOLDENS))
+def test_an_upstream_golden_answers_every_probe_as_upstream_did(name):
+    parsed, entry = golden(name)
+    assert all(parsed.contains(member, entry["hash_name"]) for member in entry["members"])
+    answers = [(probe, parsed.contains(probe, entry["hash_name"])) for probe, _ in entry["probes"]]
+    assert answers == [tuple(pair) for pair in entry["probes"]]
+
+
+def test_the_goldens_pin_a_false_positive():
+    _, entry = golden("numbers-sha256.blm")
+    assert [p for p, hit in entry["probes"] if hit and p not in entry["members"]]
+
+
+@pytest.mark.parametrize("name", ["numbers-fnv.blm", "numbers-sha256.blm", "unicode-sha256.blm"])
+def test_the_other_hash_name_reads_a_golden_differently(name):
+    parsed, entry = golden(name)
+    (other,) = set(BLOOM_HASH_NAMES) - {entry["hash_name"]}
+    assert not all(parsed.contains(member, other) for member in entry["members"])
+
+
+def test_fnv_hashes_code_points_not_utf8_bytes():
+    as_text = BloomFilter.from_bytes(build_filter(["あ"]))
+    as_bytes = BloomFilter.from_bytes(build_filter(["あ".encode()]))
+    assert as_text.contains("あ", "default_fnv_1a")
+    assert not as_bytes.contains("あ", "default_fnv_1a")
+
+
+def test_a_lone_surrogate_is_hashed_by_fnv_and_absent_under_sha256():
+    fnv, _ = golden("unicode-fnv.blm")
+    assert fnv.contains("\ud800", "default_fnv_1a")
+    saturated = BloomFilter.from_bytes(bytes([0xFF] * 12) + FOOTER.pack(10, 0, 0.01))
+    assert saturated.bit_count == 96
+    # Upstream cannot insert a str with no UTF-8 encoding, so it is never a member.
+    assert saturated.contains("\ud800", "default_sha256") is False
+    assert saturated.contains("a\udfff", "default_sha256") is False
+
+
+def test_an_empty_filter_answers_negative_and_a_full_one_positive():
+    empty, entry = golden("empty-fnv.blm")
+    assert not any(empty.contains(p, h) for p, _ in entry["probes"] for h in BLOOM_HASH_NAMES)
+    full = BloomFilter.from_bytes(bytes([0xFF] * 7) + b"\x7f" + FOOTER.pack(10, 0, 0.05))
+    assert full.bit_count == 63
+    encodable = [p for p, _ in entry["probes"] if p != "\ud800"]
+    assert all(full.contains(p, h) for p in encodable for h in BLOOM_HASH_NAMES)
+
+
+@pytest.mark.parametrize("hash_name", ["", "fnv_1a", "default_md5", "DEFAULT_FNV_1A", None])
+def test_an_unknown_hash_name_is_an_error_not_a_fallback(hash_name):
+    parsed, _ = golden("numbers-fnv.blm")
+    with pytest.raises(ValueError, match="hash") as caught:
+        parsed.contains("000000000001", hash_name)
+    assert "000000000001" not in str(caught.value)
+
+
+def _footer(n: int, fpr: float, body: bytes | None = None) -> bytes:
+    m, _ = sizing(n, fpr)
+    return (bytes((m + 7) // 8) if body is None else body) + FOOTER.pack(n, 0, fpr)
+
+
+def _with_hashes(k: int) -> bytes:
+    """A well-formed file whose footer derives exactly ``k`` hashes."""
+    fpr = 2.0**-k
+    for _ in range(200):
+        _, derived = sizing(10, fpr)
+        if derived == k:
+            return _footer(10, fpr)
+        fpr *= 2.0 ** (0.01 * (derived - k))
+    raise AssertionError(k)
 
 
 @pytest.mark.parametrize(
     ("data", "message"),
     [
-        (GOLDEN[:19], "header"),
-        (b"XRYBLOOM" + GOLDEN[8:], "magic"),
-        (GOLDEN[:8] + b"\x02" + GOLDEN[9:], "format version"),
-        (GOLDEN[:9] + b"\x02" + GOLDEN[10:], "hash layout"),
-        (GOLDEN[:10] + struct.pack("<H", 0) + GOLDEN[12:], "hash count"),
-        (GOLDEN[:10] + struct.pack("<H", 33) + GOLDEN[12:], "hash count"),
-        (GOLDEN[:12] + struct.pack("<Q", 0) + GOLDEN[20:], "bit count"),
-        (GOLDEN[:12] + struct.pack("<Q", 252) + GOLDEN[20:], "bit count"),
-        (GOLDEN[:-1], "length"),
-        (GOLDEN + b"\x00", "length"),
+        (b"", "truncated"),
+        (NUMBERS[-20:], "truncated"),
+        (_footer(10, 0.05)[:-20] + FOOTER.pack(0, 0, 0.05), "estimated elements"),
+        (NUMBERS[:-20] + FOOTER.pack(10, 4, 0.0), "false positive rate"),
+        (NUMBERS[:-20] + FOOTER.pack(10, 4, -0.0), "false positive rate"),
+        (NUMBERS[:-20] + FOOTER.pack(10, 4, 1.0), "false positive rate"),
+        (NUMBERS[:-20] + FOOTER.pack(10, 4, 1.5), "false positive rate"),
+        (NUMBERS[:-20] + FOOTER.pack(10, 4, -0.05), "false positive rate"),
+        (NUMBERS[:-20] + FOOTER.pack(10, 4, float("nan")), "false positive rate"),
+        (NUMBERS[:-20] + FOOTER.pack(10, 4, float("inf")), "false positive rate"),
+        (NUMBERS[:-20] + FOOTER.pack(10, 4, float("-inf")), "false positive rate"),
+        (NUMBERS[:-21] + NUMBERS[-20:], "length"),
+        (NUMBERS[:-20] + b"\x00" + NUMBERS[-20:], "length"),
+        (NUMBERS + b"\x00", "length"),
+        (NUMBERS[:-20] + FOOTER.pack(2**64 - 1, 4, 0.05), "length"),
+        (_footer(10, 0.9), "hash count"),  # m=3, k=0: upstream refuses to build it
+        (_with_hashes(33), "hash count"),
+        (NUMBERS[:-21] + bytes([NUMBERS[-21] | 0x80]) + NUMBERS[-20:], "padding"),
+        (QRYBLOOM, ""),
+        (NUMBERS[:-20] + struct.pack(">QQf", 10, 4, 0.05), ""),  # a big-endian footer
+    ],
+    ids=[
+        "empty",
+        "footer-only",
+        "zero-elements",
+        "fpr-zero",
+        "fpr-negative-zero",
+        "fpr-one",
+        "fpr-above-one",
+        "fpr-negative",
+        "fpr-nan",
+        "fpr-inf",
+        "fpr-negative-inf",
+        "body-short",
+        "body-long",
+        "trailing-byte",
+        "huge-elements",
+        "zero-hashes",
+        "33-hashes",
+        "pad-bit",
+        "qrybloom",
+        "big-endian",
     ],
 )
-def test_an_invalid_file_is_rejected(data, message):
-    with pytest.raises(BloomFilterError, match=message):
+def test_an_invalid_file_is_rejected_without_quoting_it(data, message):
+    with pytest.raises(BloomFilterError, match=message) as caught:
         BloomFilter.from_bytes(data)
+    text = str(caught.value)
+    assert data.hex() not in text or not data
+    assert repr(data) not in text
+
+
+def test_the_hash_count_bounds_are_inclusive():
+    assert BloomFilter.from_bytes(_with_hashes(32)).hash_count == 32
+    assert BloomFilter.from_bytes(_with_hashes(1)).hash_count == 1
+    assert golden("k32-fnv.blm")[0].hash_count == 32
+
+
+def test_the_elements_added_field_is_not_interpreted():
+    for added in (0, 4, 2**64 - 1):
+        changed = BloomFilter.from_bytes(NUMBERS[:-20] + FOOTER.pack(10, added, 0.05))
+        assert changed.bits == BloomFilter.from_bytes(NUMBERS).bits
+        assert changed.contains("000000000001", "default_fnv_1a")
 
 
 def test_a_non_bytes_value_is_rejected():
-    with pytest.raises(BloomFilterError):
-        BloomFilter.from_bytes("QRYBLOOM")
+    for value in (bytearray(NUMBERS), memoryview(NUMBERS), NUMBERS.hex()):
+        with pytest.raises(BloomFilterError, match="bytes"):
+            BloomFilter.from_bytes(value)
 
 
 def test_a_filter_can_only_be_created_from_validated_bytes():
     with pytest.raises(TypeError):
         BloomFilter(hash_count=0, bit_count=7, bits=b"", sha256="unrelated")
     with pytest.raises(TypeError):
-        BloomFilter(4, 256, bytes(32), "0" * 64)
+        BloomFilter(4, 63, bytes(8), "0" * 64)
 
 
 def test_a_parsed_filter_cannot_be_rebuilt_with_a_foreign_digest():
-    parsed = BloomFilter.from_bytes(GOLDEN)
+    parsed = BloomFilter.from_bytes(NUMBERS)
     with pytest.raises(TypeError):
         dataclasses.replace(parsed, sha256="0" * 64)
     with pytest.raises(dataclasses.FrozenInstanceError):
@@ -107,15 +223,15 @@ def test_a_parsed_filter_cannot_be_rebuilt_with_a_foreign_digest():
 
 
 def test_a_copied_filter_keeps_its_validated_state():
-    parsed = BloomFilter.from_bytes(GOLDEN)
+    parsed = BloomFilter.from_bytes(NUMBERS)
     for clone in (copy.copy(parsed), copy.deepcopy(parsed)):
         assert clone == parsed
         assert clone.sha256 == parsed.sha256
-        assert clone.contains("000000000001")
+        assert clone.contains("000000000001", "default_fnv_1a")
 
 
 def test_the_representation_omits_the_bit_array():
-    parsed = BloomFilter.from_bytes(GOLDEN)
+    parsed = BloomFilter.from_bytes(NUMBERS)
     text = repr(parsed)
     assert "bits" not in text
     assert repr(parsed.bits) not in text
@@ -123,8 +239,34 @@ def test_the_representation_omits_the_bit_array():
 
 
 def test_the_whole_file_size_limit_is_exact(monkeypatch):
-    monkeypatch.setattr(bloom_module, "MAX_BLOOM_FILTER_BYTES", len(GOLDEN))
-    assert BloomFilter.from_bytes(GOLDEN).bit_count == 256
-    monkeypatch.setattr(bloom_module, "MAX_BLOOM_FILTER_BYTES", len(GOLDEN) - 1)
+    monkeypatch.setattr(bloom_module, "MAX_BLOOM_FILTER_BYTES", len(NUMBERS))
+    assert BloomFilter.from_bytes(NUMBERS).bit_count == 63
+    monkeypatch.setattr(bloom_module, "MAX_BLOOM_FILTER_BYTES", len(NUMBERS) - 1)
     with pytest.raises(BloomFilterError, match="exceeds the limit"):
-        BloomFilter.from_bytes(GOLDEN)
+        BloomFilter.from_bytes(NUMBERS)
+
+
+@pytest.mark.parametrize("filter_name", ["individual_numbers", "a.b-c", "x:y"])
+@pytest.mark.parametrize("hash_name", BLOOM_HASH_NAMES)
+def test_an_atom_key_names_the_hash_and_the_filter(hash_name, filter_name):
+    key = bloom_atom_key(filter_name, hash_name)
+    assert key == f"bloom:{hash_name}:{filter_name}"
+    assert parse_bloom_atom_key(key) == (hash_name, filter_name)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "bloom:individual_numbers",
+        "bloom:x",
+        "bloom:default_md5:x",
+        "bloom::x",
+        "bloom:default_fnv_1a:",
+        "bloom:",
+        "field:content",
+        "default_fnv_1a:x",
+    ],
+)
+def test_an_atom_key_the_compiler_cannot_produce_is_rejected(key):
+    with pytest.raises(ValueError):
+        parse_bloom_atom_key(key)

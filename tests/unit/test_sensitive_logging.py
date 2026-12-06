@@ -104,3 +104,29 @@ def test_bloom_candidates_are_absent_from_scan_logs(captured_app_logs, monkeypat
         for record in captured_app_logs
         for candidate in (a, b, c, refused, "000000000005")
     )
+
+
+def test_an_over_length_bloom_candidate_is_absent_from_scan_logs(captured_app_logs) -> None:
+    from quarry.config import QuarryConfig
+    from quarry.scanner import DSLScanner
+    from quarry.types.bloom import BloomFilter
+    from tests.unit.bloom_reference import build_filter
+
+    too_long = "SYNTHETICPRIVATE" * 65  # 1040 characters, over the 1024-character limit
+    rule = (
+        'rule "Long"\nstrings:\n    $candidate = "[A-Z]+" regex\ncondition:\n'
+        '    bloom_hits_at_least(messages, $candidate, "f", 1, "default_sha256")\n'
+    )
+    bloom = BloomFilter.from_bytes(build_filter([too_long], hash_name="default_sha256"))
+    scanner = DSLScanner(
+        QuarryConfig(quarry_rule_texts=(rule,), config_version=2, bloom_filters={"f": bloom}),
+        verbose=True,
+    )
+    result = scanner.scan_data(
+        {"messages": [{"role": "user", "content": f"x {too_long}"}]}, enable_explain=True
+    )
+
+    assert result.completion_state == "incomplete"
+    assert captured_app_logs
+    assert not any("SYNTHETICPRIVATE" in record for record in captured_app_logs)
+    assert "SYNTHETICPRIVATE" not in repr(result)

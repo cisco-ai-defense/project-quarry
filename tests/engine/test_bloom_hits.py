@@ -43,6 +43,7 @@ from quarry.types.bloom import BloomFilter
 from quarry.types.exceptions import IncompleteScanError
 from quarry.types.failures import ScanFailureCategory
 from tests.unit.bloom_reference import build_filter
+from tests.unit.test_bloom_filter import FIXTURES
 
 RULE = r"""rule "Numbers"
 strings:
@@ -79,6 +80,36 @@ class CallerAlerts:
             if (session, rule) not in self.seen:
                 self.seen.add((session, rule))
                 self.sent.append((session, rule))
+
+
+@pytest.mark.parametrize(
+    ("golden", "argument"),
+    [
+        ("numbers-fnv.blm", ""),
+        ("numbers-fnv.blm", ', "default_fnv_1a"'),
+        ("numbers-sha256.blm", ', "default_sha256"'),
+    ],
+)
+def test_an_upstream_export_is_scanned_with_its_hash(golden, argument):
+    rule = RULE.replace(", 3)", f", 4{argument})")
+    config = QuarryConfig(
+        quarry_rule_texts=(rule,),
+        config_version=2,
+        bloom_filters={
+            "individual_numbers": BloomFilter.from_bytes((FIXTURES / golden).read_bytes())
+        },
+    )
+    s = DSLScanner(config)
+    assert s.scan_data(history(f"{A} {B}", f"{C} and {D}")).rule_matches == ["Numbers"]
+    result = s.scan_data(history(f"{A} {B} {C}"))
+    assert result.is_complete and result.rule_matches == []
+
+
+def test_an_empty_history_is_a_complete_miss():
+    # An empty "messages" list is an input validation error before any rule runs.
+    for conversation in (history(""), history("no numbers"), history("", "")):
+        result = scanner(RULE.replace(", 3)", ", 1)")).scan_data(conversation)
+        assert result.is_complete and result.rule_matches == []
 
 
 def test_three_distinct_positives_in_one_message_match():
@@ -186,14 +217,14 @@ async def test_async_and_sync_entries_agree():
 
 
 def test_the_guard_scans_a_filter_file_named_in_yaml(tmp_path):
-    (tmp_path / "numbers.qbf").write_bytes(FILTER)
+    (tmp_path / "numbers.blm").write_bytes(FILTER)
     (tmp_path / "r.rule").write_text(RULE)
     (tmp_path / "config.yaml").write_text(
         yaml.dump(
             {
                 "config_version": 2,
                 "rules": [str(tmp_path / "r.rule")],
-                "bloom_filters": {"individual_numbers": {"file": "numbers.qbf"}},
+                "bloom_filters": {"individual_numbers": {"file": "numbers.blm"}},
             }
         )
     )
@@ -324,10 +355,11 @@ class CountingFilter:
     """A filter double that answers from ``members`` and records every lookup."""
 
     def __init__(self, members):
-        self.members, self.lookups = set(members), []
+        self.members, self.lookups, self.hash_names = set(members), [], set()
 
-    def contains(self, candidate):
+    def contains(self, candidate, hash_name):
         self.lookups.append(candidate)
+        self.hash_names.add(hash_name)
         return candidate in self.members
 
 
@@ -363,6 +395,45 @@ def test_the_lookup_limit_refuses_the_next_distinct_candidate(monkeypatch):
         _oracle([NEGATIVES, f"{A} {B} {C}"], bloom).ground(_spec(), BOOT)
     assert bloom.lookups == [f"{n:012d}" for n in range(5, 9)]
     assert REFUSED not in str(caught.value) and "000000000005" not in str(caught.value)
+
+
+@pytest.mark.parametrize("argument", ["", ', "default_sha256"'])
+def test_the_lookup_names_the_rule_hash(argument):
+    bloom = CountingFilter({A})
+    rule = RULE.replace(", 3)", f", 1{argument})")
+    assert _oracle([A], bloom).ground(_spec(rule), BOOT).value is True
+    assert bloom.hash_names == {"default_sha256" if argument else "default_fnv_1a"}
+
+
+LONG_RULE = RULE.replace(r"\b[0-9]{12}\b", "[0-9]+").replace(", 3)", ", 1)")
+
+
+def test_a_candidate_at_the_length_limit_is_looked_up():
+    at_limit = "7" * 1024
+    bloom = CountingFilter({at_limit})
+    assert _oracle([at_limit], bloom).ground(_spec(LONG_RULE), BOOT).value is True
+    assert bloom.lookups == [at_limit]
+
+
+def test_a_longer_candidate_is_a_limit_not_a_negative():
+    too_long = "7" * 1025
+    bloom = CountingFilter({too_long})
+    with pytest.raises(BloomLookupLimitExceeded) as caught:
+        _oracle([f"{NEG} {too_long} {A}"], bloom).ground(_spec(LONG_RULE), BOOT)
+    assert bloom.lookups == [NEG]  # refused before the lookup, and before the next match
+    assert too_long not in str(caught.value) and "1024" in str(caught.value)
+
+
+def test_a_longer_candidate_makes_the_scan_incomplete():
+    too_long = "7" * 1025
+    result = scanner(LONG_RULE).scan_data(history(f"x {too_long}", A), enable_explain=True)
+    assert result.completion_state == "incomplete" and result.rule_matches == []
+    assert [(f.category, f.rule_name) for f in result.failures] == [
+        (ScanFailureCategory.EVALUATION_LIMIT, "Numbers")
+    ]
+    exposed = json.dumps(result.evaluation_errors) + repr(result.failures) + repr(result)
+    exposed += repr(result.explanations)
+    assert "7" * 64 not in exposed
 
 
 class _Ticker:

@@ -23,6 +23,15 @@
       "rule_path": "examples/bloom-hits.rule"
     },
     {
+      "checks": [],
+      "covered_item_ids": [
+        "compiler_form:bloom_hits_at_least"
+      ],
+      "id": "example:bloom-hits-sha256",
+      "requires_backend": true,
+      "rule_path": "examples/bloom-hits-sha256.rule"
+    },
+    {
       "checks": [
         {
           "expected_match": true,
@@ -505,7 +514,7 @@
       ],
       "compiler_tags": [],
       "deprecated": false,
-      "description": "Return whether at least `n` distinct matches of a declared regex string test positive in a configured Bloom filter.\n\nEvery non-empty full match of `pattern` in the content of the selected messages is looked up\nexactly as written. The same matched text counts once across all selected messages.\n`messages` is one of the message surfaces, unsliced. `pattern` is a single string\ndeclared with the `regex` modifier and no other. A positive lookup is a Bloom filter\nanswer, not proof that the text belongs to the original set.\n\nThe count covers every message in the scanned conversation and names none of them in\nevidence. Combine it with other conditions only through `and`, `or` and `not`; it\ncannot be inside a comprehension, a called rule, an alias, or a `before`, `after` or\n`until` operand.",
+      "description": "Return whether at least `n` distinct matches of a declared regex string test positive in a configured Bloom filter.\n\nEvery non-empty full match of `pattern` in the content of the selected messages is looked up\nexactly as written. The same matched text counts once across all selected messages.\n`messages` is one of the message surfaces, unsliced. `pattern` is a single string\ndeclared with the `regex` modifier and no other. A positive lookup is a Bloom filter\nanswer, not proof that the text belongs to the original set.\n\n`\"filter\"` names a configured filter file written by pyprobables 0.7.1\n`BloomFilter.export`. `hash_name` names the hash function that built it, spelled as\nupstream spells it: `default_fnv_1a` (upstream's default, used when it is omitted) or\n`default_sha256`. The file does not record its hash function, so a name that does not\nmatch the producer is not detected and its members test negative. A match longer than\n1024 characters is not looked up: the scan reports an evaluation limit, not a miss.\n\nThe count covers every message in the scanned conversation and names none of them in\nevidence. Combine it with other conditions only through `and`, `or` and `not`; it\ncannot be inside a comprehension, a called rule, an alias, or a `before`, `after` or\n`until` operand.",
       "id": "compiler_form:bloom_hits_at_least",
       "implicit_receiver_count": 0,
       "kind": "compiler_form",
@@ -567,15 +576,32 @@
           "name": "n",
           "required": true,
           "variadic": false
+        },
+        {
+          "accepted_types": [
+            "string"
+          ],
+          "allowed_values": [
+            "default_fnv_1a",
+            "default_sha256"
+          ],
+          "default": "default_fnv_1a",
+          "field_only": false,
+          "literal_only": true,
+          "maximum": null,
+          "minimum": null,
+          "name": "hash_name",
+          "required": false,
+          "variadic": false
         }
       ],
       "replacement": null,
       "resource_group": null,
       "return_type": "boolean",
-      "signature": "bloom_hits_at_least(messages: collection<message> | collection<tool_response>, pattern: string_variable, filter: string, n: integer) -> boolean",
+      "signature": "bloom_hits_at_least(messages: collection<message> | collection<tool_response>, pattern: string_variable, filter: string, n: integer, hash_name: string = \"default_fnv_1a\") -> boolean",
       "source": "quarry.engine.compiler._Compiler._compile_bloom_hits_at_least",
       "summary": "Return whether at least `n` distinct matches of a declared regex string test positive in a configured Bloom filter.",
-      "syntax": "bloom_hits_at_least(messages, $pattern, \"filter\", n)"
+      "syntax": "bloom_hits_at_least(messages, $pattern, \"filter\", n, [\"hash_name\"])"
     },
     {
       "allowed_uses": [],

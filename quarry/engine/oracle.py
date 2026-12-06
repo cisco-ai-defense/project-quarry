@@ -51,6 +51,7 @@ from quarry.engine.atoms import POSITION_GROUP_SEP as _POSITION_GROUP_SEP
 from quarry.engine.captures import ElementBinding, matches_for
 from quarry.engine.events import in_window
 from quarry.engine.pacing import Pacer
+from quarry.types.bloom import MAX_BLOOM_CANDIDATE_CHARACTERS, parse_bloom_atom_key
 
 # Predicates whose grounding requires an external detector backend (MODEL/LLM/YARA). The
 # compiler emits all of them with predicate "external"; the older names are accepted too.
@@ -71,7 +72,8 @@ class BloomFilterUnavailable(Exception):
 
 
 class BloomLookupLimitExceeded(Exception):
-    """A Bloom count reached ``MAX_BLOOM_LOOKUPS`` distinct lookups before it was decided."""
+    """A Bloom count reached ``MAX_BLOOM_LOOKUPS`` lookups, or met a match longer than
+    ``MAX_BLOOM_CANDIDATE_CHARACTERS``, before it was decided."""
 
 
 class ExtensionStateUnavailable(Exception):
@@ -477,11 +479,12 @@ class Oracle:
         The one implementation behind the sync and async drivers. It yields at every point
         where work may pause: before each event, whether or not it is selected or has
         matches, and after each raw match, including an empty or repeated one. Between two
-        yields it performs at most one RE2 step over one message's content and one lookup.
-        Only positives are kept, so memory is at most ``n - 1`` strings; candidate text never
-        leaves this function, in a result or an error.
+        yields it performs at most one RE2 step over one message's content and one lookup of
+        at most ``MAX_BLOOM_CANDIDATE_CHARACTERS`` characters; a longer match ends the count
+        as a limit, never as a negative. Only positives are kept, so memory is at most
+        ``n - 1`` strings; candidate text never leaves this function, in a result or an error.
         """
-        name = spec.value_expr_key.removeprefix("bloom:")
+        hash_name, name = parse_bloom_atom_key(spec.value_expr_key)
         filters = getattr(self._static, "bloom_filters", None) or {}
         bloom = filters.get(name)
         if bloom is None:
@@ -501,13 +504,18 @@ class Oracle:
                 yield
                 if not candidate or candidate in positives:
                     continue
+                if len(candidate) > MAX_BLOOM_CANDIDATE_CHARACTERS:
+                    raise BloomLookupLimitExceeded(
+                        f"Bloom filter {name!r} met a match longer than "
+                        f"{MAX_BLOOM_CANDIDATE_CHARACTERS} characters"
+                    )
                 if lookups >= MAX_BLOOM_LOOKUPS:
                     raise BloomLookupLimitExceeded(
                         f"Bloom filter {name!r} reached {MAX_BLOOM_LOOKUPS} lookups "
                         "before the threshold was decided"
                     )
                 lookups += 1
-                if bloom.contains(candidate):
+                if bloom.contains(candidate, hash_name):
                     positives.add(candidate)
                     if len(positives) >= needed:
                         return True

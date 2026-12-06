@@ -52,6 +52,7 @@ from quarry.engine.decision import (
 from quarry.engine.matchers import compare
 from quarry.engine.symbolic_dfa import GuardNode
 from quarry.integrations.resources import requirements_from_artifact, requirements_from_specs
+from quarry.types.bloom import parse_bloom_atom_key
 
 if TYPE_CHECKING:
     from quarry.config import InferenceModelConfig
@@ -170,7 +171,8 @@ class _Node:
     texts: tuple[str, ...]
     score: ScorePlan | None = None
     number: NumberPlan | None = None
-    bloom_filters: tuple[str, ...] = ()
+    # ``(hash_name, filter_name)`` of each Bloom count the check reads.
+    bloom_filters: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -253,9 +255,8 @@ def _nodes(artifact: CompiledRuleArtifact) -> list[_Node]:
         read = (
             reads_all(artifact.dfa, parts) if node.atom_id is None else reads(node.atom_id, parts)
         )
-        found = requirements_from_specs(
-            artifact.atom_specs[atom_id] for atom_id in read if atom_id in artifact.atom_specs
-        )
+        specs = [artifact.atom_specs[atom_id] for atom_id in read if atom_id in artifact.atom_specs]
+        found = requirements_from_specs(specs)
         for atom_id in read & artifact.split_checks.keys():
             for name, needed in requirements_from_artifact(artifact.split_checks[atom_id]).items():
                 found[name].update(needed)
@@ -269,7 +270,13 @@ def _nodes(artifact: CompiledRuleArtifact) -> list[_Node]:
                 tuple(sorted(found["text_resources"])),
                 None if spec is None else score_plan(spec),
                 None if spec is None else number_plan(spec),
-                tuple(sorted(found["bloom_filters"])),
+                tuple(
+                    sorted(
+                        parse_bloom_atom_key(spec.value_expr_key)
+                        for spec in specs
+                        if spec.predicate == "bloom_hits"
+                    )
+                ),
             )
         )
     return nodes
@@ -418,9 +425,9 @@ def report_tree(artifact: CompiledRuleArtifact, digests: Digests) -> ReportTree:
         # A filter changes what its node answers, not which check it is: it enters the
         # served configuration only, so node IDs and filter-free digests are unchanged.
         | {
-            f"bloom:{name}={_bloom_digest(digests, name)}"
+            f"bloom:{hash_name}:{name}={_bloom_digest(digests, name)}"
             for node in nodes
-            for name in node.bloom_filters
+            for hash_name, name in node.bloom_filters
         }
     )
     return ReportTree(

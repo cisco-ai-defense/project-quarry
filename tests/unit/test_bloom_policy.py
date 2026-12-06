@@ -62,7 +62,7 @@ def test_a_policy_round_trips_and_keeps_its_verdicts():
     encoded = policy.to_bytes()
     document = orjson.loads(encoded)
     assert document["bloom_filters"] == {"individual_numbers": hashlib.sha256(FILTER).hexdigest()}
-    assert FILTER[20:].hex() not in encoded.hex()  # bits are not embedded
+    assert FILTER[:-20].hex() not in encoded.hex()  # bits are not embedded
     loaded = load_compiled_policy(encoded, runtime_config=_runtime())
     assert loaded.to_bytes() == encoded and loaded.policy_digest == policy.policy_digest
     for conversation, expected in ((history(A, B, C), ["Numbers"]), (history(A, B, A), [])):
@@ -73,10 +73,49 @@ def test_a_policy_round_trips_and_keeps_its_verdicts():
     assert asyncio.run(loaded.scan_async(history(A, B, C))).rule_matches == ["Numbers"]
 
 
+SHA_RULE = RULE.replace(", 3)", ', 3, "default_sha256")')
+SHA_FILTER = build_filter([A, B, C, D], hash_name="default_sha256")
+
+
+def test_a_policy_naming_a_hash_round_trips_and_keeps_its_verdicts():
+    runtime = _runtime(SHA_FILTER)
+    policy = compile_policy(SHA_RULE, runtime_config=runtime, evidence_key=KEY)
+    encoded = policy.to_bytes()
+    atom = _bloom_atom(orjson.loads(encoded))
+    assert atom["value_expr_key"] == "bloom:default_sha256:individual_numbers"
+    loaded = load_compiled_policy(encoded, runtime_config=runtime)
+    assert loaded.to_bytes() == encoded and loaded.policy_digest == policy.policy_digest
+    for candidate in (policy, loaded):
+        assert candidate.scan(history(A, B, C)).rule_matches == ["Numbers"]
+        assert candidate.scan(history(A, B, "000000000005")).rule_matches == []
+    # The same file read with the other hash misses its members.
+    fnv = compile_policy(RULE, runtime_config=runtime, evidence_key=KEY)
+    assert fnv.scan(history(A, B, C)).rule_matches == []
+
+
+def test_an_explicit_default_hash_compiles_to_the_same_atom():
+    # The rule text, and so the source digest and the node label, differ; the atom does not.
+    explicit = RULE.replace(", 3)", ', 3, "default_fnv_1a")')
+    first = _document()
+    second = orjson.loads(compile_policy(explicit, runtime_config=_runtime()).to_bytes())
+    assert _bloom_atom(second) == _bloom_atom(first)
+    assert second["bloom_filters"] == first["bloom_filters"]
+
+
+def test_policies_differing_only_in_hash_name_differ_in_digest():
+    first = compile_policy(RULE, runtime_config=_runtime(), evidence_key=KEY)
+    second = compile_policy(SHA_RULE, runtime_config=_runtime(), evidence_key=KEY)
+    assert second.policy_digest != first.policy_digest
+    assert (
+        orjson.loads(second.to_bytes())["bloom_filters"]
+        == orjson.loads(first.to_bytes())["bloom_filters"]
+    )
+
+
 def test_only_the_filters_the_rule_reads_are_pinned():
     encoded = compile_policy(RULE, runtime_config=_runtime(other=OTHER)).to_bytes()
     assert set(orjson.loads(encoded)["bloom_filters"]) == {"individual_numbers"}
-    assert OTHER[20:].hex() not in encoded.hex()
+    assert OTHER[:-20].hex() not in encoded.hex()
     # An unrelated filter may be absent, added or changed at load time.
     for runtime in (_runtime(), _runtime(other=build_filter(["changed"]))):
         assert load_compiled_policy(encoded, runtime_config=runtime).to_bytes() == encoded
@@ -136,6 +175,7 @@ def _bloom_atom(document):
     [
         lambda a: a.update(op="<"),
         lambda a: a.update(number=0.0),
+        lambda a: a.update(number=-1.0),
         lambda a: a.update(number=2.5),
         lambda a: a.update(number=10001.0),
         lambda a: a.update(number=None),
@@ -144,6 +184,10 @@ def _bloom_atom(document):
         lambda a: a.update(selector="tool_calls"),
         lambda a: a.update(domain="event"),
         lambda a: a.update(value_expr_key="bloom:"),
+        lambda a: a.update(value_expr_key="bloom:individual_numbers"),
+        lambda a: a.update(value_expr_key="bloom:default_md5:individual_numbers"),
+        lambda a: a.update(value_expr_key="bloom::individual_numbers"),
+        lambda a: a.update(value_expr_key="bloom:default_fnv_1a:"),
         lambda a: a.update(value_expr_key="field:content"),
         lambda a: a.update(evidence_policy="span"),
         lambda a: a["string_semantics"].update(case_insensitive=True),
@@ -153,6 +197,7 @@ def _bloom_atom(document):
     ids=[
         "op",
         "zero",
+        "negative",
         "fraction",
         "too-large",
         "no-number",
@@ -161,6 +206,10 @@ def _bloom_atom(document):
         "tool-calls",
         "event-domain",
         "empty-name",
+        "no-hash",
+        "unknown-hash",
+        "empty-hash",
+        "empty-filter-name",
         "not-bloom-key",
         "span-evidence",
         "nocase",
@@ -173,6 +222,36 @@ def test_load_rejects_a_bloom_atom_the_compiler_cannot_produce(edit):
     edit(_bloom_atom(document))
     with pytest.raises(ValueError):
         load_compiled_policy(orjson.dumps(document), runtime_config=_runtime())
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "bloom:individual_numbers",
+        "bloom:x",
+        "bloom:default_md5:individual_numbers",
+        "bloom::individual_numbers",
+        "bloom:default_fnv_1a:",
+    ],
+)
+def test_a_bloom_atom_key_is_checked_even_with_a_consistent_atom_id(key):
+    # Editing a wire key also changes the content-derived atom id; rebuild the atom so
+    # only the key check can reject it.
+    import dataclasses
+
+    from quarry.dsl.parser import DSLParser
+    from quarry.engine.atoms import make_atom
+    from quarry.engine.compiler import compile_rule
+    from quarry.policy_serialization import _check_bloom_atoms
+
+    artifact = compile_rule(DSLParser().parse(RULE)).artifact
+    (spec,) = artifact.atom_specs.values()
+    fields = {f.name: getattr(spec, f.name) for f in dataclasses.fields(spec)}
+    edited = make_atom(**{**fields, "value_expr_key": key})
+    tampered = dataclasses.replace(artifact, atom_specs={edited.atom_id: edited})
+    with pytest.raises(ValueError, match="Bloom"):
+        _check_bloom_atoms(tampered)
+    _check_bloom_atoms(artifact)
 
 
 def test_load_rejects_a_bloom_atom_whose_pattern_re2_cannot_compile():

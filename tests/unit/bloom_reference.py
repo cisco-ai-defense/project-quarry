@@ -14,27 +14,66 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Independent reference builder for Bloom filter files, format version 1.
+"""Independent reference builder for pyprobables 0.7.1 ``BloomFilter.export`` files.
 
-This module must not import anything from ``quarry``: it is the second,
-independent statement of the file and hash layout that tests rely on.
+This module must not import anything from ``quarry``: it is the second, independent
+statement of the file and hash layout that tests rely on. Its authority comes from the
+upstream goldens in ``tests/fixtures/bloom``, which it must reproduce byte for byte
+(``tests/unit/test_bloom_consistency.py``).
+
+Layout: ``ceil(m / 8)`` body bytes, bit ``j`` at ``body[j // 8] & (1 << (j % 8))``, then a
+little-endian ``QQf`` footer (estimated elements, elements added, false-positive rate).
 """
 
 import hashlib
+import math
 import struct
 from collections.abc import Iterable
 
-
-def indexes(candidate: str, m: int, k: int) -> list[int]:
-    d = hashlib.sha256(candidate.encode("utf-8")).digest()
-    h1 = int.from_bytes(d[0:8], "little")
-    h2 = int.from_bytes(d[8:16], "little") | 1
-    return [((h1 + i * h2) & 0xFFFFFFFFFFFFFFFF) % m for i in range(k)]
+FNV_1A = "default_fnv_1a"
+SHA256 = "default_sha256"
+FOOTER = struct.Struct("<QQf")
 
 
-def build_filter(members: Iterable[str], *, m: int = 256, k: int = 4) -> bytes:
-    bits = bytearray(m // 8)
+def sizing(est_elements: int, false_positive_rate: float) -> tuple[int, int]:
+    """Upstream's bit count ``m`` and hash count ``k`` for a footer's two parameters."""
+    fpr = struct.unpack("<f", struct.pack("<f", false_positive_rate))[0]
+    m = math.ceil((-est_elements * math.log(fpr)) / 0.4804530139182)
+    return m, int(round(0.6931471805599453 * m / est_elements))
+
+
+def hashes(key: str | bytes, hash_name: str, k: int) -> list[int]:
+    if hash_name == FNV_1A:
+        values = []
+        for seed in range(k):
+            h = (14695981039346656037 + 31 * seed) % 2**64
+            for unit in key if isinstance(key, bytes) else map(ord, key):
+                h = ((h ^ unit) * 1099511628211) % 2**64
+            values.append(h)
+        return values
+    if hash_name == SHA256:
+        values, digest = [], key.encode("utf-8") if isinstance(key, str) else key
+        for _ in range(k):
+            digest = hashlib.sha256(digest).digest()
+            values.append(int.from_bytes(digest[:8], "little"))
+        return values
+    raise ValueError(hash_name)
+
+
+def build_filter(
+    members: Iterable[str | bytes],
+    *,
+    est_elements: int = 100,
+    false_positive_rate: float = 0.001,
+    hash_name: str = FNV_1A,
+) -> bytes:
+    """The bytes upstream's ``export`` writes after adding ``members`` in order."""
+    m, k = sizing(est_elements, false_positive_rate)
+    body = bytearray((m + 7) // 8)
+    added = 0
     for member in members:
-        for j in indexes(member, m, k):
-            bits[j >> 3] |= 1 << (j & 7)
-    return b"QRYBLOOM" + bytes([1, 1]) + struct.pack("<H", k) + struct.pack("<Q", m) + bytes(bits)
+        added += 1
+        for h in hashes(member, hash_name, k):
+            j = h % m
+            body[j // 8] |= 1 << (j % 8)
+    return bytes(body) + FOOTER.pack(est_elements, added, false_positive_rate)

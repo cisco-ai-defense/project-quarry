@@ -32,6 +32,7 @@ from quarry.types.adapter_transforms import (
     adapter_transform_reference,
     adapter_transform_reference_parts,
 )
+from quarry.types.bloom import parse_bloom_atom_key
 from quarry.types.dsl import FunctionCall, Literal, ModelCall, walk_condition_nodes
 from quarry.types.rules import DSLRule
 from quarry.types.text_resources import TEXT_REF_FUNCTION, TextRef
@@ -183,7 +184,7 @@ def requirements_from_specs(specs) -> dict[str, set[Any]]:
         if spec.model_expression is not None:
             collect_expression(spec.model_expression)
         if spec.predicate == "bloom_hits":
-            requirements["bloom_filters"].add(spec.value_expr_key.removeprefix("bloom:"))
+            requirements["bloom_filters"].add(parse_bloom_atom_key(spec.value_expr_key)[1])
     return requirements
 
 
@@ -297,7 +298,7 @@ class ResourceManager:
                 call.args[2].value
                 for call in function_calls
                 if call.name == "bloom_hits_at_least"
-                and len(call.args) == 4
+                and len(call.args) in (4, 5)
                 and isinstance(call.args[2], Literal)
                 and isinstance(call.args[2].value, str)
             )
