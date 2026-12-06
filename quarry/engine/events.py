@@ -203,6 +203,9 @@ class StaticEnvironment:
     tool_count: int | None = None
     extension_state: dict[str, Any] = field(default_factory=dict)
     missing_extension_states: frozenset[str] = frozenset()
+    # Named Bloom filters (objects with ``contains(candidate: str, hash_name: str) -> bool``)
+    # from the configuration.
+    bloom_filters: Mapping[str, Any] = field(default_factory=dict)
 
     def has_tool(self, name: str) -> bool:
         """Return whether the static environment has a tool with the given name."""
@@ -383,6 +386,10 @@ def build_static_environment(context: ScanContext) -> StaticEnvironment:
         tool_call_name_counts=tool_call_name_counts,
         tool_response_name_counts=tool_response_name_counts,
         tool_count=len(conv._tools),
+        bloom_filters=getattr(
+            getattr(context.resource_manager, "config", None), "bloom_filters", None
+        )
+        or {},
     )
 
 

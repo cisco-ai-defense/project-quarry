@@ -64,6 +64,7 @@ from quarry.engine.desugar import (
     bind_candidate,
     described,
     hoist,
+    reject_nested_session_counts,
     source_name,
 )
 from quarry.engine.diagnostics import Diagnostics, ErrorCategory, SourceRef, UnsupportedConstruct
@@ -1529,6 +1530,7 @@ def _attempt(
         c.reject_unsupported_input_state_functions(condition)
         c.reject_unsupported_input_state_functions(getattr(rule, "collect", None))
         reject_unguarded_refusal_reads(condition)
+        reject_nested_session_counts(condition)
         flow_probes: list[FlowProbe] = []
         ordering_sources: list[FlowOp] = []
         c, semantic_core = _desugar(

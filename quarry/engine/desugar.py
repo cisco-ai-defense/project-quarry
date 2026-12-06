@@ -68,6 +68,8 @@ _NESTED_CHUNKS = (
     "comprehension; write it as its own top-level term"
 )
 _FLOW_FUNCTIONS = ("called_tool", "called_tools", "user_said", "assistant_said")
+# Conditions answered once over the whole scanned conversation, never "so far" at an event.
+SESSION_COUNT_FUNCTIONS = frozenset({"bloom_hits_at_least"})
 ORDERS_INPUT_ITEMS = "orders input items"
 # Reserved binder for a public rule's check over a messages value.
 COMPOSED_CHECK = "\x00composed"
@@ -820,6 +822,36 @@ class Desugarer:
 
         visit(node, False, {b.name for b in scope})
         return found
+
+
+def reject_nested_session_counts(condition) -> None:
+    """Allow a conversation-wide count only under ``and``, ``or`` and ``not`` from the root.
+
+    ``bloom_hits_at_least`` counts every scanned message and its own evidence names none of
+    them. Anywhere else it would be read through an enclosing construct whose evidence cites
+    events: a comprehension (its element's excerpts, or every element of a universal), a
+    called rule (spans of its selected messages), an alias, or a before/after/until operand
+    (which would also read turns after the ordered event). A called rule's body is linked
+    into the condition as a comprehension, so this one walk of the authored syntax covers it.
+    """
+
+    def visit(node, at_root: bool) -> None:
+        if isinstance(node, FunctionCall) and node.name in SESSION_COUNT_FUNCTIONS and not at_root:
+            raise UnsupportedConstruct(
+                f"{node.name}() counts the whole scanned conversation and can be combined "
+                "only with and, or and not; it cannot be inside a comprehension, a called "
+                "rule, an alias, or a before/after/until operand"
+            )
+        boolean = (
+            isinstance(node, BinaryOp)
+            and not isinstance(node, FlowOp)
+            and node.operator in ("and", "or")
+        ) or (isinstance(node, UnaryOp) and node.operator == "not")
+        for child in iter_condition_children(node):
+            visit(child, at_root and boolean)
+
+    if condition is not None:
+        visit(condition, True)
 
 
 def _name_variants(node) -> list:

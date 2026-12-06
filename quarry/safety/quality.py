@@ -208,6 +208,8 @@ def _has_event_anchor(artifact: CompiledRuleArtifact) -> bool:
             and bool(spec.patterns)
         )
         or spec.cost in {Cost.MODEL, Cost.LLM, Cost.YARA}
+        # Distinct regex matches that test positive in a filter are content evidence.
+        or spec.predicate == "bloom_hits"
         or (spec.selector == "system_prompt" and spec.predicate != "surface_count")
         or (
             spec.selector == "tools"

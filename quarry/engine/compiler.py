@@ -85,6 +85,12 @@ from quarry.types.adapter_transforms import (
     adapter_transform_reference,
     adapter_transform_reference_parts,
 )
+from quarry.types.bloom_contract import (
+    BLOOM_HASH_NAMES,
+    DEFAULT_BLOOM_HASH,
+    MAX_BLOOM_THRESHOLD,
+    bloom_atom_key,
+)
 
 # Adapter/compiler tier: importing the rule AST is allowed and expected here.
 from quarry.types.dsl import (
@@ -3120,6 +3126,111 @@ class _Compiler:
 
         return first, second
 
+    @dsl_compiler_form(
+        name="bloom_hits_at_least",
+        return_type="boolean",
+        allowed_uses=(Use.CONDITION,),
+        syntax='bloom_hits_at_least(messages, $pattern, "filter", n, ["hash_name"])',
+    )
+    def _compile_bloom_hits_at_least(
+        self,
+        messages: Annotated[
+            object,
+            DSLParameter(
+                accepted_types=("collection<message>", "collection<tool_response>"),
+                field_only=True,
+            ),
+        ],
+        pattern: Annotated[object, DSLParameter(accepted_types=("string_variable",))],
+        filter_name: Annotated[
+            object,
+            DSLParameter(accepted_types=("string",), name="filter", literal_only=True),
+        ],
+        n: Annotated[
+            object,
+            DSLParameter(
+                accepted_types=("integer",),
+                literal_only=True,
+                minimum=1,
+                maximum=MAX_BLOOM_THRESHOLD,
+            ),
+        ],
+        hash_name: Annotated[
+            object,
+            DSLParameter(
+                accepted_types=("string",),
+                literal_only=True,
+                required=False,
+                allowed_values=BLOOM_HASH_NAMES,
+            ),
+        ] = DEFAULT_BLOOM_HASH,
+    ) -> T.Formula:
+        """Return whether at least `n` distinct matches of a declared regex string test positive in a configured Bloom filter.
+
+        Every non-empty full match of `pattern` in the content of the selected messages is looked up
+        exactly as written. The same matched text counts once across all selected messages.
+        `messages` is one of the message surfaces, unsliced. `pattern` is a single string
+        declared with the `regex` modifier and no other. A positive lookup is a Bloom filter
+        answer, not proof that the text belongs to the original set.
+
+        `"filter"` names a configured filter file written by pyprobables 0.7.1
+        `BloomFilter.export`. `hash_name` names the hash function that built it, spelled as
+        upstream spells it: `default_fnv_1a` (upstream's default, used when it is omitted) or
+        `default_sha256`. The file does not record its hash function, so a name that does not
+        match the producer can cause missed matches and is not detected. A match longer than
+        1024 characters is not looked up: the scan reports an evaluation limit, not a miss.
+
+        The count covers every message in the scanned conversation and names none of them in
+        evidence. Combine it with other conditions only through `and`, `or` and `not`; it
+        cannot be inside a comprehension, a called rule, an alias, or a `before`, `after` or
+        `until` operand.
+        """
+        surfaces = surface_names(domain="event", model_input=True)
+        if not (isinstance(messages, Identifier) and messages.name in surfaces):
+            raise UnsupportedConstruct(
+                "bloom_hits_at_least() messages must be one unsliced message surface: "
+                + ", ".join(sorted(surfaces))
+            )
+        if not (isinstance(pattern, Identifier) and pattern.name.startswith("$")):
+            raise UnsupportedConstruct(
+                "bloom_hits_at_least() pattern must be a declared $string with the regex modifier"
+            )
+        patterns, semantics = self._resolve_string_set(pattern.name)
+        if len(patterns) != 1 or semantics != StringSemantics(is_regex=True):
+            raise UnsupportedConstruct(
+                "bloom_hits_at_least() pattern must be one string declared with the regex "
+                "modifier and no other modifier"
+            )
+        if not (isinstance(filter_name, Literal) and isinstance(filter_name.value, str)):
+            raise UnsupportedConstruct("bloom_hits_at_least() filter must be a string literal")
+        threshold = n.value if isinstance(n, Literal) else None
+        if type(threshold) is not int or not 1 <= threshold <= MAX_BLOOM_THRESHOLD:
+            raise UnsupportedConstruct(
+                "bloom_hits_at_least() n must be an integer literal from 1 through "
+                f"{MAX_BLOOM_THRESHOLD}"
+            )
+        if isinstance(hash_name, Literal):
+            hash_name = hash_name.value
+        if not (isinstance(hash_name, str) and hash_name in BLOOM_HASH_NAMES):
+            raise UnsupportedConstruct(
+                "bloom_hits_at_least() hash_name must be a string literal, one of: "
+                + ", ".join(BLOOM_HASH_NAMES)
+            )
+        self.has_static = True
+        spec = make_atom(
+            domain=AtomDomain.STATIC,
+            selector=messages.name,
+            value_expr_key=bloom_atom_key(filter_name.value, hash_name),
+            predicate="bloom_hits",
+            patterns=patterns,
+            string_semantics=semantics,
+            op=">=",
+            number=float(threshold),
+            cost=Cost.PURE,
+            evidence_policy="none",
+        )
+        return T.Atom(self._intern_atom(spec).atom_id)
+
     @staticmethod
     def _is_conversation_backed_messages(node) -> bool:
         """Return whether a span input is visibly derived from the conversation root."""
@@ -3336,6 +3447,13 @@ class _Compiler:
         if name == "has_sequence":
             self.temporal = True
             return self._has_sequence_formula([self._lit(a) for a in fc.args])
+        if name == "bloom_hits_at_least":
+            if len(fc.args) not in (4, 5):
+                raise UnsupportedConstruct(
+                    'bloom_hits_at_least() takes (messages, $pattern, "filter", n) '
+                    'or (messages, $pattern, "filter", n, "hash_name")'
+                )
+            return self._compile_bloom_hits_at_least(*fc.args)
         raise UnsupportedConstruct(f"top-level function {name}()")
 
     def _has_sequence_formula(self, names: list[str]) -> T.Formula:

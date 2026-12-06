@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import orjson
 
+from quarry.cache.regex_cache import regex_cache
 from quarry.config import QuarryConfig
 from quarry.engine import temporal as T
 from quarry.engine.artifacts import dfa_hash
@@ -43,6 +44,7 @@ from quarry.engine.atoms import (
     Cost,
     ModelExpression,
     StringSemantics,
+    make_atom,
     model_expression_requires_model,
     validate_constructed_message_graph,
     validate_model_expression,
@@ -68,6 +70,11 @@ from quarry.policy import CompiledPolicy, _canonical_sha256
 from quarry.rule_versioning import check_rule_compatibility
 from quarry.scanner import DSLScanner
 from quarry.types.adapter_transforms import adapter_transform_reference_parts
+from quarry.types.bloom_contract import (
+    MAX_BLOOM_THRESHOLD,
+    bloom_atom_key,
+    parse_bloom_atom_key,
+)
 from quarry.types.exceptions import RuleCompatibilityError
 from quarry.types.parameters import ParameterSpec, validate_parameter_values
 from quarry.types.rules import DSLRule
@@ -90,6 +97,7 @@ _RESOURCE_REQUIREMENT_KEYS = frozenset(
         "text_resources",
         "model_operations",
         "transforms",
+        "bloom_filters",
     }
 )
 
@@ -484,10 +492,16 @@ def serialize_compiled_policy(policy: CompiledPolicy) -> bytes:
     scanner = policy._scanner
     artifact = scanner.compiled_rules[policy._rule_name]
     derived_requirements = requirements_from_artifact(artifact)
+    # Admission checks the authored Bloom filter names, which include a call the compiler
+    # folded away; the artifact must read no name admission did not check.
     mismatched_requirements = sorted(
         name
         for name in _RESOURCE_REQUIREMENT_KEYS
-        if derived_requirements[name] != scanner.resource_requirements.get(name, set())
+        if (
+            not derived_requirements[name] <= scanner.resource_requirements.get(name, set())
+            if name == "bloom_filters"
+            else derived_requirements[name] != scanner.resource_requirements.get(name, set())
+        )
     )
     if mismatched_requirements:
         raise RuntimeError(
@@ -513,6 +527,8 @@ def serialize_compiled_policy(policy: CompiledPolicy) -> bytes:
         payload["inputs"] = dict(policy._input_hashes)
     if policy._adapter_hashes:
         payload["adapters"] = dict(policy._adapter_hashes)
+    if policy._bloom_filter_hashes:
+        payload["bloom_filters"] = dict(policy._bloom_filter_hashes)
     if policy._omit_legacy_flow_requirements:
         if (
             artifact.flow_requirements
@@ -1072,6 +1088,7 @@ def _artifact_from_wire(raw: object, inputs: frozenset[str] = frozenset()) -> Co
     ):
         raise _fail("tool quantifier body atoms must be static")
     _check_closed_conditions(artifact)
+    _check_bloom_atoms(artifact)
     _check_split_checks(artifact)
     _check_decision_tree(artifact)
     return artifact
@@ -1209,6 +1226,96 @@ def _checked_inputs(value, artifact, config, input_adapters):
     return inputs, adapters
 
 
+def _checked_bloom_filters(value, requirements, config) -> dict[str, str]:
+    """Check the recorded Bloom filter digests against the artifact and the runtime filters.
+
+    The record names exactly the filters the artifact reads and is present only when it
+    names one, as it is written. Only digests are compared: filter bits never enter a policy.
+    """
+
+    if "bloom_filters" not in value:
+        recorded: dict[str, str] = {}
+    else:
+        raw = _mapping(value["bloom_filters"], "bloom_filters")
+        if not raw:
+            raise _fail("bloom_filters must name at least one filter when present")
+        recorded = {
+            name: _sha256(digest, f"bloom_filters.{name}") for name, digest in sorted(raw.items())
+        }
+    if set(recorded) != requirements["bloom_filters"]:
+        raise _fail("Bloom filter fingerprints do not match the compiled artifact")
+    configured = config.bloom_filters
+    missing = sorted(set(recorded) - set(configured))
+    if missing:
+        raise _fail("runtime configuration is missing Bloom filters: " + ", ".join(missing))
+    differing = sorted(
+        name for name, digest in recorded.items() if configured[name].sha256 != digest
+    )
+    if differing:
+        raise _fail(
+            "runtime Bloom filters differ from the compiled policy for: " + ", ".join(differing)
+        )
+    return recorded
+
+
+def _called_rules_count_bloom_hits(artifact: CompiledRuleArtifact) -> bool:
+    """Whether a called rule, at any depth, has a Bloom count: the compiler rejects that
+    shape because a called rule's evidence cites spans of its selected messages."""
+
+    return any(
+        any(spec.predicate == "bloom_hits" for spec in check.atom_specs.values())
+        or _called_rules_count_bloom_hits(check)
+        for check in artifact.split_checks.values()
+    )
+
+
+def _check_bloom_atoms(artifact: CompiledRuleArtifact) -> None:
+    """Accept a ``bloom_hits`` atom only in the exact shape the compiler emits.
+
+    The oracle trusts that shape (one RE2 pattern, an integral threshold, no evidence, a key
+    ``bloom:{hash_name}:{filter}`` with a supported hash name), so a document cannot hand it
+    a different count, operator, surface, hash or evidence policy.
+    """
+
+    surfaces = surface_names(domain="event", model_input=True)
+    for atom_id, spec in sorted(artifact.atom_specs.items()):
+        if spec.predicate != "bloom_hits":
+            continue
+        name = f"rule.artifact.atom_specs[{atom_id}]"
+        number = spec.number
+        try:
+            hash_name, filter_name = parse_bloom_atom_key(spec.value_expr_key)
+        except ValueError:
+            raise _fail(f"{name} is not a Bloom filter count the compiler produces") from None
+        if not (
+            spec.selector in surfaces
+            and len(spec.patterns) == 1
+            and isinstance(spec.patterns[0], str)
+            and type(number) is float
+            and number.is_integer()
+            and 1 <= number <= MAX_BLOOM_THRESHOLD
+        ):
+            raise _fail(f"{name} is not a Bloom filter count the compiler produces")
+        expected = make_atom(
+            domain=AtomDomain.STATIC,
+            selector=spec.selector,
+            value_expr_key=bloom_atom_key(filter_name, hash_name),
+            predicate="bloom_hits",
+            patterns=spec.patterns,
+            string_semantics=StringSemantics(is_regex=True),
+            op=">=",
+            number=number,
+            cost=Cost.PURE,
+            evidence_policy="none",
+        )
+        if spec != expected:
+            raise _fail(f"{name} is not a Bloom filter count the compiler produces")
+        try:
+            regex_cache.compile(spec.patterns[0])
+        except Exception as exc:
+            raise _fail(f"{name} has a pattern RE2 cannot compile") from exc
+
+
 def load_compiled_policy(
     data: bytes | bytearray | memoryview,
     *,
@@ -1227,7 +1334,11 @@ def load_compiled_policy(
     except orjson.JSONDecodeError as exc:
         raise _fail(f"malformed JSON: {exc}") from exc
     value = _mapping(decoded, "document")
-    _exact_keys(value, _TOP_LEVEL_KEYS | ({"inputs", "adapters"} & value.keys()), "document")
+    _exact_keys(
+        value,
+        _TOP_LEVEL_KEYS | ({"inputs", "adapters", "bloom_filters"} & value.keys()),
+        "document",
+    )
     if value["kind"] != FORMAT_KIND:
         raise _fail(f"kind must be {FORMAT_KIND!r}")
     format_version = _integer(value["format_version"], "format_version")
@@ -1298,6 +1409,9 @@ def load_compiled_policy(
             f"runtime config_version {config.config_version} does not match {config_version}"
         )
     input_hashes, adapter_hashes = _checked_inputs(value, artifact, config, input_adapters)
+    if _called_rules_count_bloom_hits(artifact):
+        raise _fail("a called rule cannot count Bloom filter hits")
+    bloom_filter_hashes = _checked_bloom_filters(value, requirements, config)
     missing_texts = sorted(set(text_resources) - set(config.judge_prompts))
     if missing_texts:
         raise _fail("runtime configuration is missing text resources: " + ", ".join(missing_texts))
@@ -1329,5 +1443,6 @@ def load_compiled_policy(
         _model_hashes=MappingProxyType(models),
         _input_hashes=MappingProxyType(input_hashes),
         _adapter_hashes=MappingProxyType(adapter_hashes),
+        _bloom_filter_hashes=MappingProxyType(bloom_filter_hashes),
         _omit_legacy_flow_requirements="flow_requirements" not in rule_value["artifact"],
     )
