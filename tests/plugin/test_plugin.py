@@ -1633,9 +1633,7 @@ async def test_a_server_keeps_no_text_completion_llm_complete_refused(tmp_path, 
     assert adapter.calls == 2
 
 
-def test_the_model_cache_is_configured_by_its_own_block_with_telemetry(
-    tmp_path, monkeypatch
-) -> None:
+def test_model_cache_config_applies_default_and_custom_bounds(tmp_path, monkeypatch) -> None:
     """``model_cache`` defaults bound result age, count and retained bytes, and reject
     fields or values it does not support."""
 
@@ -1644,14 +1642,17 @@ def test_the_model_cache_is_configured_by_its_own_block_with_telemetry(
             {"config_version": 2, **settings}, tmp_path, require_rules=False
         )
 
-    assert (
-        config().model_cache.ttl_seconds,
-        config().model_cache.max_entries,
-        config().model_cache.max_bytes,
-    ) == (
+    defaults = config().model_cache
+    assert (defaults.ttl_seconds, defaults.max_entries, defaults.max_bytes) == (
         43_200.0,
         100_000,
         268_435_456,
+    )
+    partial = config(model_cache={"ttl_seconds": 60}).model_cache
+    assert (partial.ttl_seconds, partial.max_entries, partial.max_bytes) == (
+        60,
+        defaults.max_entries,
+        defaults.max_bytes,
     )
     configured = config(
         model_cache={"ttl_seconds": 60, "max_entries": 10, "max_bytes": 4096}
@@ -3473,25 +3474,6 @@ async def test_a_caller_changing_a_scan_result_does_not_change_the_next_scan():
 
     assert second["compilation"]["rule_names"] == ["r"]
     assert first["matched"] is second["matched"] is True
-
-
-def test_the_model_cache_is_configured_by_its_own_block(tmp_path) -> None:
-    """``model_cache`` defaults to results kept 12 hours after their last hit, and
-    refuses fields or values it does not support."""
-
-    def config(**settings) -> QuarryConfig:
-        return QuarryConfig.from_mapping(
-            {"config_version": 2, **settings}, tmp_path, require_rules=False
-        )
-
-    assert (config().model_cache.ttl_seconds, config().model_cache.max_entries) == (
-        43_200.0,
-        100_000,
-    )
-    assert config(model_cache={"ttl_seconds": 60}).model_cache.ttl_seconds == 60
-    for invalid in ({"ttl_seconds": 0}, {"max_entries": True}, {"ttl": 60}, []):
-        with pytest.raises(ConfigurationError):
-            config(model_cache=invalid)
 
 
 async def test_stdio_startup_does_not_inspect_unused_model_credentials(tmp_path):

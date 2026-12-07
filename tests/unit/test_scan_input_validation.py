@@ -64,11 +64,11 @@ def _user(*contents: str) -> dict:
     return {"messages": [{"role": "user", "content": content} for content in contents]}
 
 
-def _call(name: str, call_id: str) -> dict:
+def _call(name: str, call_id: str, arguments: str = "{}") -> dict:
     return {
         "role": "assistant",
         "tool_calls": [
-            {"id": call_id, "type": "function", "function": {"name": name, "arguments": "{}"}}
+            {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
         ],
     }
 
@@ -1147,8 +1147,12 @@ _CAPPED_JOIN = (
 )
 _PAST_THE_CANDIDATE_CAP = {
     "messages": [
-        *_user(*(f"m{i}" for i in range(257)))["messages"],
+        *_user(*(f"m{i}" for i in range(256)))["messages"],
         {"role": "assistant", "content": "a"},
+        # Only the 257th candidate would match. The batch must report the cap.
+        _call("y", "before"),
+        {"role": "user", "content": "last"},
+        _call("x", "after", '{"cmd": "run last"}'),
     ]
 }
 

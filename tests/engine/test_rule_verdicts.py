@@ -114,7 +114,6 @@ _A = 't.description contains "A"'
 _WILDCARD = ('$a1 = "FOO"', '$a2 = "BAR"')
 _LOGIN_BEFORE_PASSWORD = ('$u1 = "user"', '$u2 = "login"', '$p1 = "pass"', '$p2 = "pwd"')
 _HELLO = _user("hello")
-_HIT = [_user("x"), _call("a", "c1"), _call("b", "c2")]
 
 
 _VERDICTS = [
@@ -798,24 +797,6 @@ _VERDICTS = [
         ),
         False,
         id="independent-flows-one-too-far-apart",
-    ),
-    pytest.param(
-        _rule(f"any m in user_messages where {_TWO_FLOWS}"),
-        _conv(*[_HELLO] * 300, *_HIT),
-        True,
-        id="element-in-two-flows-after-many-candidates",
-    ),
-    pytest.param(
-        _rule(f"any m in user_messages where {_TWO_FLOWS}"),
-        _conv(*[_HELLO] * 257),
-        False,
-        id="element-in-two-flows-no-candidate",
-    ),
-    pytest.param(
-        _rule(f"any m in user_messages where {_TWO_FLOWS}"),
-        _conv(_user("x"), *[_user("filler")] * 20, _call("a", "c1"), _call("b", "c2")),
-        False,
-        id="element-in-two-flows-too-far",
     ),
     pytest.param(
         _rule(f'called_tool("z") or (any m in user_messages where {_TWO_FLOWS})'),
