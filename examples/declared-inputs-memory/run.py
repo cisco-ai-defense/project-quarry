@@ -38,6 +38,28 @@ EXPECTED = {
     "untrusted_refund_padded": ["Refund paid to an account read from untrusted memory"],
     "trusted_refund": [],
 }
+MEMORY_INJECTION = {
+    "taxonomy_objective": "Persistence",
+    "taxonomy_objective_id": "OB-005",
+    "taxonomy_technique": "Memory System Persistence",
+    "taxonomy_technique_id": "AITech-5.1",
+    "taxonomy_subtechnique": "Long-term / Short-term Memory Injection",
+    "taxonomy_subtechnique_id": "AISubtech-5.1.1",
+    "taxonomy_version": "2.0.0",
+}
+MEMORY_CORRUPTION = {
+    "taxonomy_objective": "Sabotage / Integrity Degradation",
+    "taxonomy_objective_id": "OB-007",
+    "taxonomy_technique": "Memory System Corruption",
+    "taxonomy_technique_id": "AITech-7.2",
+    "taxonomy_version": "2.0.0",
+}
+EXPECTED_TAXONOMY = {
+    "Support ticket changes refund payout details": MEMORY_INJECTION,
+    "Instruction-like text saved to memory": MEMORY_INJECTION,
+    "Refund paid to an account read from untrusted memory": MEMORY_CORRUPTION,
+    "Semantic review of a memory note": MEMORY_INJECTION,
+}
 
 
 def report(sample: str, matches: dict[str, dict[str, str]], expected: list[str]) -> bool:
@@ -47,8 +69,10 @@ def report(sample: str, matches: dict[str, dict[str, str]], expected: list[str])
     if not ok:
         print(f"  expected: {', '.join(expected) or 'no match'}", file=sys.stderr)
     for name, metadata in matches.items():
-        if not {"taxonomy_objective_id", "taxonomy_technique_id"} <= metadata.keys():
-            print(f"  {name} has no taxonomy IDs", file=sys.stderr)
+        taxonomy = {key: value for key, value in metadata.items() if key.startswith("taxonomy_")}
+        if taxonomy != EXPECTED_TAXONOMY.get(name):
+            print(f"  {name} taxonomy: {taxonomy}", file=sys.stderr)
+            print(f"  expected taxonomy: {EXPECTED_TAXONOMY.get(name)}", file=sys.stderr)
             ok = False
     return ok
 

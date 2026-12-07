@@ -67,14 +67,18 @@ hook provides the current tool name and returns rejected writes as tool errors. 
 the call, and the proposed tool call in that order. The notebook prints the actual timeline.
 The rule's `within` counts entries on this mixed timeline, including the intervening message.
 
+The two refund checks are separate. `issue_refund` refuses any destination that is not exactly an
+account ID, such as `ACCT-55501234` with a trailing space. Quarry checks whether a well-formed or
+padded destination came from untrusted memory.
+
 ## Run the rules directly
 
 ```bash
 uv run --frozen python examples/declared-inputs-memory/run.py
 ```
 
-This checks the JSON samples and both offline model outcomes, and that each match carries its
-taxonomy IDs. To inspect one sample with the CLI, run the same deterministic configuration used by
+This checks the JSON samples and both offline model outcomes, and compares each match's taxonomy
+metadata with its expected entry. To inspect one sample with the CLI, run the same deterministic configuration used by
 the agent. The CLI reports rule names without their metadata.
 
 ```bash
