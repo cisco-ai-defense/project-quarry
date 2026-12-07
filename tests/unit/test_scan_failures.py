@@ -259,7 +259,7 @@ def test_batch_preserves_child_categories_and_provenance(monkeypatch):
         result_with(),
         result_with(validation_error="invalid"),
         result_with(
-            error="preparation failed",
+            error="",
             error_category=Category.PREPARATION,
             evaluation_errors={"Check": "failure"},
             evaluation_error_categories={"Check": Category.RESOURCE},

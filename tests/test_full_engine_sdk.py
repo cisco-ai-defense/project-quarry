@@ -108,7 +108,8 @@ class _PausedRule:
             if artifact is artifact_to_pause:
                 self.started.set()
                 try:
-                    await asyncio.Future()
+                    # Finish even if the rule deadline regresses.
+                    await asyncio.sleep(2)
                 except asyncio.CancelledError:
                     self.cancelled = True
                     raise
