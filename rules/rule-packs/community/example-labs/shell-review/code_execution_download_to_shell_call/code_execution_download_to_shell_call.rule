@@ -22,7 +22,7 @@ metadata:
     severity = "MEDIUM"
     revision = "0"
     updated = "2026-10-14"
-    requires_quarry = ">=0.1.0,<0.3.0"
+    requires_quarry = ">=0.1.0"
     taxonomy_objective = "Action-Space and Integration Abuse"
     taxonomy_technique = "Tool Exploitation"
     taxonomy_subtechnique = "Unsafe System / Browser / File Execution"
