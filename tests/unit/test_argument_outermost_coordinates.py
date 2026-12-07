@@ -10,7 +10,7 @@ import pytest
 
 from quarry import DSLScanner, compile_policy, load_compiled_policy
 from quarry.config import QuarryConfig
-from quarry.integrations.model_expression import _outermost_spans
+from quarry.integrations.model_expression import _cover_index, _is_covered, _outermost_spans
 from quarry.safety.limits import SafetyLimits
 from quarry.types.messages import Messages, ToolCall
 from quarry.types.results import InputText, ResultItem, Score, Span
@@ -140,3 +140,21 @@ def test_outermost_keeps_different_explicit_input_owners(whole_call):
     second = Span(0, 0, 6, source=source, source_field="arguments.q")._bind_to_source(calls[1])
     kept = _outermost_spans((ResultItem("first", first), ResultItem("second", second)))
     assert {item.item_id for item in kept} == {"first", "second"}
+
+
+@pytest.mark.parametrize("whole_call", [False, True])
+def test_containment_keeps_different_explicit_input_owners(whole_call):
+    calls = [
+        Messages.from_openai(
+            [{"role": "assistant", "content": "", "tool_calls": [_call('{"q":"needle"}')]}]
+        ).tool_calls[0]
+        for _ in range(2)
+    ]
+    source = InputText("synthetic", "same", ("arguments.q",))
+    first = Span(
+        0, 0, 6, source=source, source_field="arguments.q", _whole_call=whole_call
+    )._bind_to_source(calls[0])
+    second = Span(0, 0, 6, source=source, source_field="arguments.q")._bind_to_source(calls[1])
+    index = _cover_index((first,))
+    assert _is_covered(index, first)
+    assert not _is_covered(index, second)
