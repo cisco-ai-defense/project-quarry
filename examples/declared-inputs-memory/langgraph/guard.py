@@ -46,6 +46,7 @@ from quarry.config import QuarryConfig
 EXAMPLE_DIR = Path(__file__).resolve().parent.parent
 # The flow rule looks back 16 timeline steps: up to 14 reads, the model message, and the call.
 MAX_READS = 14
+TAXONOMY_IDS = ("taxonomy_objective_id", "taxonomy_technique_id", "taxonomy_subtechnique_id")
 
 _running_tool: ContextVar[str | None] = ContextVar("running_tool", default=None)
 _write_origin: ContextVar[tuple[str, str]] = ContextVar(
@@ -82,11 +83,18 @@ class MemoryGuard(AgentMiddleware):
         finally:
             _write_origin.reset(token)
 
+    def label(self, name: str) -> str:
+        """Name a blocking rule with its taxonomy IDs."""
+        rule = self.scanner.loaded_rules.get(name)
+        metadata = rule.metadata if rule else {}
+        ids = " / ".join(metadata[key] for key in TAXONOMY_IDS if key in metadata)
+        return f"{name} [{ids}]" if ids else name
+
     def _matches(self, data: dict[str, Any]) -> list[str]:
         result = self.scanner.scan_data(data)
         result.raise_for_status()
         self.blocked.extend(result.rule_matches)
-        return sorted(result.rule_matches)
+        return [self.label(name) for name in sorted(result.rule_matches)]
 
     @staticmethod
     def _event(
