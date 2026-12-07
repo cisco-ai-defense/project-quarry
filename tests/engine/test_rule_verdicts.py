@@ -28,6 +28,7 @@ from __future__ import annotations
 import base64
 import json
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -37,8 +38,8 @@ from hypothesis import strategies as st
 
 from quarry.config import QuarryConfig
 from quarry.integrations.model_inference import ModelInferenceBackend
+from quarry.safety.limits import SafetyLimits
 from quarry.scanner import DSLScanner
-from tests.conftest import rule_matches
 
 
 def _rule(condition: str, *strings: str) -> str:
@@ -1524,9 +1525,18 @@ _VERDICTS = [
 ]
 
 
+@lru_cache(maxsize=16)
+def _verdict_scanner(rule: str) -> DSLScanner:
+    return DSLScanner(
+        QuarryConfig(quarry_rule_texts=(rule,), safety_limits=SafetyLimits(rule_timeout=None))
+    )
+
+
 @pytest.mark.parametrize(("rule", "conversation", "expected"), _VERDICTS)
 def test_rule_verdict(rule, conversation, expected):
-    assert rule_matches(rule, conversation) is expected
+    result = _verdict_scanner(rule).scan_data(conversation)
+    assert result.is_complete, result.completion_issues
+    assert bool(result.rule_matches) is expected
 
 
 _CALL_OR_MESSAGE = st.lists(st.sampled_from(["read_file", "http_post", "other", None]), max_size=7)
