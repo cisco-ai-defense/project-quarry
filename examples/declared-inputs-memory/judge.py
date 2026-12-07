@@ -39,7 +39,7 @@ condition:
 def label(name: str, metadata: dict[str, str]) -> str:
     """Name a matched rule with its taxonomy IDs."""
     ids = " / ".join(metadata[key] for key in TAXONOMY_IDS if key in metadata)
-    return f"{name} [{ids}]"
+    return f"{name} [{ids}]" if ids else name
 
 
 class FixtureJudge:

@@ -51,7 +51,8 @@ sets provenance independently of the ticket text.
 | Memory to tool | [`after(within: 16)` and `as` capture](rules/untrusted_memory_to_refund.rule) | Stops a refund whose account argument contains an account returned by an untrusted memory read | OB-007 / AITech-7.2 |
 | Semantic review | [`model(...).complete(...)`](judge.py) | Reports whether a model flags a proposed note for review | OB-005 / AITech-5.1 / AISubtech-5.1.1 |
 
-Each rule's metadata maps it to the Cisco AI Security and Safety Taxonomy, version 2.0.0:
+Each rule's metadata maps it to version 2.0.0 of the Cisco AI Security and Safety Taxonomy, part of
+[Cisco's AI Security Framework](https://learn-cloudsecurity.cisco.com/ai-security-framework):
 
 - OB-005 Persistence, AITech-5.1 Memory System Persistence, AISubtech-5.1.1 Long-term /
   Short-term Memory Injection: untrusted data or instructions are written to memory.
@@ -78,8 +79,9 @@ uv run --frozen python examples/declared-inputs-memory/run.py
 ```
 
 This checks the JSON samples and both offline model outcomes, and compares each match's taxonomy
-metadata with its expected entry. To inspect one sample with the CLI, run the same deterministic configuration used by
-the agent. The CLI reports rule names without their metadata.
+metadata with its expected entry. To inspect one sample with the CLI, run the same deterministic
+configuration used by the agent. The CLI output names each matched rule but does not include its
+taxonomy fields.
 
 ```bash
 uv run --frozen quarry scan -c examples/declared-inputs-memory/config.yaml \
