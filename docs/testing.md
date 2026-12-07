@@ -25,6 +25,8 @@ high detection-quality warning, and `2` if rules cannot load.
 
 The engine tests compare compiled verdicts with the frozen legacy corpus and direct semantic properties. Language tests regenerate the machine-readable catalog, Markdown reference, and packaged examples. Add a matching and a clean synthetic conversation for each new public example. Add parser, compiler, safety, and invalid-input checks for a language change.
 
+Check for existing coverage before adding a case. Give each distinct failure signal and boundary an individual case. Combine signals when testing precedence, attribution, or behavior that depends on their interaction. Use synthetic conversations and local adapters in public tests.
+
 Before a release, run `make build`, install the wheel and source distribution outside the checkout, run `pip check`, import `quarry`, invoke `quarry --help`, and scan a local example. CI runs pytest with two workers and runs the package smoke checks on every supported Python version. The quality job runs the deterministic example corpus once on Python 3.11. Provider tests use local adapters or a loopback HTTP server.
 
 The [generated language reference](../quarry/language/reference.md) is built from runtime annotations and must stay in sync with the code. Run `make language-generate` after changing its source metadata, then review the resulting diff.

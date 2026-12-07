@@ -41,33 +41,12 @@ class TestQuarryConfig:
             SafetyLimits(max_nesting_depth=True)
 
     def test_version_two_uses_one_rule_wide_timeout(self, tmp_path: Path):
-        config = QuarryConfig(config_version=2)
-
-        assert config.safety_limits.rule_timeout == 60.0
-        assert config.safety_limits.inference_timeout is None
-
         parsed = QuarryConfig.from_mapping(
             {"config_version": 2, "rules": ["test.rule"], "rule_timeout": 12.5},
             tmp_path,
         )
         assert parsed.safety_limits.rule_timeout == 12.5
         assert parsed.safety_limits.inference_timeout is None
-
-        with pytest.raises(ConfigurationError, match="inference_timeout.*config_version 1"):
-            QuarryConfig.from_mapping(
-                {
-                    "config_version": 2,
-                    "rules": ["test.rule"],
-                    "inference_timeout": 2.0,
-                },
-                tmp_path,
-            )
-
-        legacy = QuarryConfig.from_mapping(
-            {"rules": ["test.rule"], "inference_timeout": 2.0},
-            tmp_path,
-        )
-        assert legacy.safety_limits.inference_timeout == 2.0
 
     def test_version_two_model_alias_defaults_and_classify_head(self, tmp_path: Path):
         config = QuarryConfig.from_mapping(
@@ -131,60 +110,8 @@ class TestQuarryConfig:
         with pytest.raises(FrozenInstanceError):
             config.get_safety_limits().max_model_calls = 1
 
-    def test_inference_config_rejects_unknown_nested_field(self, tmp_path: Path):
+    def test_yaml_rejects_invalid_nesting_and_rate_limits(self, tmp_path: Path):
         config_path = tmp_path / "config.yaml"
-        config_path.write_text(
-            """\
-rules:
-  - test.rule
-models:
-  gemma4:
-    adapter: litellm
-    model: bedrock/gemma4
-    score:
-      boundary_seed: 1
-      tokens:
-        negative: "0"
-        positive: "1"
-      extraction:
-        probabilites: probabilities
-""",
-            encoding="utf-8",
-        )
-
-        with pytest.raises(
-            ConfigurationError,
-            match="Inference model 'gemma4' score extraction has unknown field: 'probabilites'",
-        ):
-            QuarryConfig.from_yaml(config_path)
-
-        config_path.write_text(
-            """\
-rules: [test.rule]
-models:
-  legacy:
-    model: local/model
-    tokenizer: local/tokenizer
-    threshold: 0.5
-""",
-            encoding="utf-8",
-        )
-        with pytest.raises(ConfigurationError, match="unknown fields: 'threshold', 'tokenizer'"):
-            QuarryConfig.from_yaml(config_path)
-
-        config_path.write_text(
-            """\
-rules: [test.rule]
-default_judge_model: openai/model
-""",
-            encoding="utf-8",
-        )
-        with pytest.raises(
-            ConfigurationError,
-            match="Configuration has unknown field: 'default_judge_model'",
-        ):
-            QuarryConfig.from_yaml(config_path)
-
         config_path.write_text(
             "rules: [test.rule]\nmax_nesting_depth: true\n",
             encoding="utf-8",

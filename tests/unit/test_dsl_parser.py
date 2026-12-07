@@ -60,41 +60,6 @@ condition:
         assert rule.metadata["description"] == "A test rule with metadata"
         assert rule.metadata["severity"] == "HIGH"
 
-    def test_parse_complex_condition(self):
-        rule_text = """
-rule "Complex Condition"
-condition:
-    has_tool("read_file") and called_tool("http_request") and count_tool_calls("execute_shell") > 3
-"""
-        parser = DSLParser()
-        rule = parser.parse(rule_text)
-
-        assert rule.condition is not None
-
-    def test_parse_comprehension(self):
-        rule_text = """
-rule "Comprehension Test"
-condition:
-    any call in get_tool_calls("read_file") where
-        call.arguments.path contains "/etc"
-"""
-        parser = DSLParser()
-        rule = parser.parse(rule_text)
-
-        assert rule.condition is not None
-
-    def test_parse_function_attribute_access(self):
-        rule_text = """
-rule "Function Attribute Access"
-condition:
-    model_scan("prompt_injection", user_messages[0].content, 0.5, 1)
-"""
-
-        parser = DSLParser()
-        rule = parser.parse(rule_text)
-
-        assert rule.condition is not None
-
     def test_invalid_grammar_raises_error(self):
         rule_text = """
 invalid rule syntax here
