@@ -154,7 +154,7 @@ def test_untrusted_conversation_data_is_validated_at_entry() -> None:
     with pytest.raises(ConversationValidationError, match="Expected exact built-in dict"):
         Conversation.from_openai([])  # type: ignore[arg-type]
     with pytest.raises(ConversationValidationError):
-        Conversation.from_openai({"messages": [{"role": "unknown", "content": "text"}]})
+        Conversation.from_openai({"messages": [{"role": 7, "content": "text"}]})
 
 
 def test_conversation_from_openai_rejects_mapping_wrappers_without_access() -> None:

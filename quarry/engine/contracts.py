@@ -50,7 +50,9 @@ if TYPE_CHECKING:
 # Compiler-9 adds located-input span counts. Compiler-10 permits new-name
 # forward aliases while preserving existing bindings.
 # Compiler-13 binds tool argument decoding to the rule that reads it.
-COMPILER_VERSION = "compiler-13-rule-local-call-arguments"
+# Compiler-17 preserves unreadable senders and
+# attributes uncertain causal tool links to the rules that read them.
+COMPILER_VERSION = "compiler-17"
 
 
 @dataclass(frozen=True, slots=True)
