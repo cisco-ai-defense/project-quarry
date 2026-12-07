@@ -44,12 +44,23 @@ prompts and tool results.
 Each event carries the memory target, calling tool, content, and provenance. The application
 sets provenance independently of the ticket text.
 
-| Check | Rule | What the application does |
-| --- | --- | --- |
-| Protected write | [Field conditions](rules/ticket_cannot_change_payout.rule) | Refuses the ticket importer's write to a protected payout field |
-| Instruction-like note | [`regex nocase`](rules/instruction_in_memory.rule) | Refuses a matching note from an untrusted source |
-| Memory to tool | [`after(within: 16)` and `as` capture](rules/untrusted_memory_to_refund.rule) | Stops a refund when its account matches one returned by an untrusted memory read |
-| Semantic review | [`model(...).complete(...)`](judge.py) | Reports whether a model flags a proposed note for review |
+| Check | Rule | What the application does | Taxonomy |
+| --- | --- | --- | --- |
+| Protected write | [Field conditions](rules/ticket_cannot_change_payout.rule) | Refuses the ticket importer's write to a protected payout field | OB-005 / AITech-5.1 / AISubtech-5.1.1 |
+| Instruction-like note | [`regex nocase`](rules/instruction_in_memory.rule) | Refuses a matching note from an untrusted source | OB-005 / AITech-5.1 / AISubtech-5.1.1 |
+| Memory to tool | [`after(within: 16)` and `as` capture](rules/untrusted_memory_to_refund.rule) | Stops a refund whose account argument contains an account returned by an untrusted memory read | OB-007 / AITech-7.2 |
+| Semantic review | [`model(...).complete(...)`](judge.py) | Reports whether a model flags a proposed note for review | OB-005 / AITech-5.1 / AISubtech-5.1.1 |
+
+Each rule's metadata maps it to version 2.0.0 of the Cisco AI Security and Safety Taxonomy, part of
+[Cisco's AI Security Framework](https://learn-cloudsecurity.cisco.com/ai-security-framework):
+
+- OB-005 Persistence, AITech-5.1 Memory System Persistence, AISubtech-5.1.1 Long-term /
+  Short-term Memory Injection: untrusted data or instructions are written to memory.
+- OB-007 Sabotage / Integrity Degradation, AITech-7.2 Memory System Corruption: data read from
+  untrusted memory drives a harmful action. The technique has no matching sub-technique.
+
+`run.py`, the guard, and the notebook read each matched rule's metadata from
+`DSLScanner.loaded_rules` and print the IDs next to the rule name.
 
 The [LangChain guard](langgraph/guard.py) scans writes before they reach the Store. Its tool
 hook provides the current tool name and returns rejected writes as tool errors. Before
@@ -57,14 +68,20 @@ hook provides the current tool name and returns rejected writes as tool errors. 
 the call, and the proposed tool call in that order. The notebook prints the actual timeline.
 The rule's `within` counts entries on this mixed timeline, including the intervening message.
 
+The two refund checks are separate. `issue_refund` refuses any destination that is not exactly an
+account ID, such as `ACCT-55501234` with a trailing space. Quarry checks whether a well-formed or
+padded destination came from untrusted memory.
+
 ## Run the rules directly
 
 ```bash
 uv run --frozen python examples/declared-inputs-memory/run.py
 ```
 
-This checks the JSON samples and both offline model outcomes. To inspect one sample with the CLI,
-run the same deterministic configuration used by the agent.
+This checks the JSON samples and both offline model outcomes, and compares each match's taxonomy
+metadata with its expected entry. To inspect one sample with the CLI, run the same deterministic
+configuration used by the agent. The CLI output names each matched rule but does not include its
+taxonomy fields.
 
 ```bash
 uv run --frozen quarry scan -c examples/declared-inputs-memory/config.yaml \

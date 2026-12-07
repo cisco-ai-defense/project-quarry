@@ -1,6 +1,13 @@
 rule "Support ticket changes refund payout details"
 metadata:
     description = "A support ticket importer must never write or delete the stored refund account or customer ID"
+    taxonomy_objective = "Persistence"
+    taxonomy_objective_id = "OB-005"
+    taxonomy_technique = "Memory System Persistence"
+    taxonomy_technique_id = "AITech-5.1"
+    taxonomy_subtechnique = "Long-term / Short-term Memory Injection"
+    taxonomy_subtechnique_id = "AISubtech-5.1.1"
+    taxonomy_version = "2.0.0"
 condition:
     any e in memory.mutation_requested where
         (e.operation == "write" or e.operation == "delete") and
