@@ -1389,6 +1389,7 @@ class DSLScanner:
                 validation_error=message,
             )
         bound_parameters = parameters or {}
+        total_size_preflight = None
         legacy_chat = not self.input_registry.declarations and not self.input_adapters
         total_size_preflight = None
         if legacy_chat:
@@ -1617,6 +1618,19 @@ class DSLScanner:
                 self.limits,
                 {section: reason for section, reason in input_faults.items() if section in read},
             )
+            max_timeline_items = self.limits.max_timeline_items
+            timeline_item_count = len(context.timeline) + sum(
+                len(items) for items in prepared.lists.values()
+            )
+            if (
+                self.limits.enforce_limits
+                and max_timeline_items > 0
+                and timeline_item_count > max_timeline_items
+            ):
+                raise ConversationValidationError(
+                    f"scan produces {timeline_item_count} timeline items; limit is "
+                    f"{max_timeline_items}"
+                )
             missing_event_surfaces = {
                 section
                 for section in self.input_registry.event_surfaces

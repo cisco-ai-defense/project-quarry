@@ -636,33 +636,30 @@ class Desugarer:
                 if not isinstance(alt, _ToolsAlt)
             }
             extension = EVENT_SURFACES.get()
-            conversation = surface_names(domain="event")
+            # Conversation-only flows already have a shared clock.
             if release_surface in extension or sustained_surfaces & extension:
                 self.ordering_sources.append(source or node)
-            ambient = (
-                sustained_surfaces & conversation
-                if release_surface in extension
-                else sustained_surfaces & extension
-            )
-            if release_surface in extension and any(
-                isinstance(alt, _ToolsAlt) for alt in sustained
-            ):
-                ambient |= {"messages", "tool_calls"}
-            if ambient:
-                # A static sustained condition is checked at every mixed-clock
-                # step, including events from otherwise unrelated namespaces.
-                static_sustained = tuple(
-                    alt.body for alt in sustained if isinstance(alt, _ToolsAlt)
-                )
-                self.flow_probes.append(
-                    FlowProbe(
-                        source or node,
-                        (release,),
-                        tuple(sorted(ambient)),
-                        static_sustained=static_sustained,
-                        clock_surfaces=(tuple(sorted(extension)) if static_sustained else ()),
+                conversation = surface_names(domain="event")
+                ambient = (sustained_surfaces & (conversation | extension)) - {release_surface}
+                if release_surface in extension and any(
+                    isinstance(alt, _ToolsAlt) for alt in sustained
+                ):
+                    ambient |= {"messages", "tool_calls"}
+                if ambient:
+                    # A static sustained condition is checked at every mixed-clock
+                    # step, including events from otherwise unrelated namespaces.
+                    static_sustained = tuple(
+                        alt.body for alt in sustained if isinstance(alt, _ToolsAlt)
                     )
-                )
+                    self.flow_probes.append(
+                        FlowProbe(
+                            source or node,
+                            (release,),
+                            tuple(sorted(ambient)),
+                            static_sustained=static_sustained,
+                            clock_surfaces=(tuple(sorted(extension)) if static_sustained else ()),
+                        )
+                    )
             if isinstance(release, _ElementAlt):
                 out.append(
                     C.conj(

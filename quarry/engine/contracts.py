@@ -54,7 +54,9 @@ if TYPE_CHECKING:
 # attributes uncertain causal tool links to the rules that read them.
 # Compiler-18 preserves opaque message holders through
 # part/content transforms and attributes guarded field faults only to actual readers.
-COMPILER_VERSION = "compiler-18"
+# Compiler-20 records cross-section until clock
+# requirements so declaration order cannot substitute for an explicit timeline.
+COMPILER_VERSION = "compiler-20"
 
 
 @dataclass(frozen=True, slots=True)

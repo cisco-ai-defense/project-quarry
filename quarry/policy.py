@@ -42,7 +42,7 @@ from quarry.safety.timer import (
     remaining_evaluation_time,
     scan_deadline,
 )
-from quarry.safety.validator import _validate_json_tree
+from quarry.safety.validator import _validate_json_tree, _validate_raw_json_container_types
 from quarry.scanner import DSLScanner
 from quarry.telemetry import add_durations, empty_model_usage, merge_model_usage
 from quarry.types.exceptions import ConversationValidationError
@@ -200,6 +200,7 @@ def _validated_sample(
     most = limits.max_total_size if limits.enforce_limits else None
     for key, value in sampled.items():
         try:
+            _validate_raw_json_container_types(value)
             _validate_json_tree(value, key, limits.max_nesting_depth)
         except ConversationValidationError:
             return None
