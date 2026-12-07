@@ -22,7 +22,7 @@ metadata:
     severity = "HIGH"
     revision = "0"
     updated = "2026-10-14"
-    requires_quarry = ">=0.1.0,<0.2.0"
+    requires_quarry = ">=0.1.0,<0.3.0"
     taxonomy_objective = "Persistence"
     taxonomy_technique = "Configuration Persistence"
     taxonomy_subtechnique = "Agent Profile Tampering"
