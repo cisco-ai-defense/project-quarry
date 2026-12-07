@@ -86,19 +86,19 @@ def _configuration(source: str, feature: str):
 
 
 @pytest.mark.parametrize(
-    "condition",
+    ("condition", "reads_bad_arguments", "matches"),
     [
-        'called_tool("lookup") and called_tool("search")',
-        'any c in get_tool_calls("lookup") where c.arguments.q contains "hi"',
-        'any c in get_tool_calls("search") where c.arguments.q contains "hi"',
+        ('called_tool("lookup") and called_tool("search")', False, True),
+        ('any c in get_tool_calls("lookup") where c.arguments.q contains "hi"', True, False),
+        ('any c in get_tool_calls("search") where c.arguments.q contains "hi"', False, True),
     ],
 )
 @pytest.mark.parametrize("feature", ["declared", "adapter"])
 @pytest.mark.parametrize("restored", [False, True])
 @pytest.mark.parametrize("explain", [False, True])
-@pytest.mark.parametrize("arguments", ["{not valid json", "[]"])
-def test_chat_argument_validation_does_not_depend_on_unread_features(
-    condition, feature, restored, explain, arguments
+@pytest.mark.parametrize("arguments", ["{not valid json", "[]", '{"q":1e999}'])
+def test_chat_argument_decoding_is_local_to_the_rule_that_reads_it(
+    condition, reads_bad_arguments, matches, feature, restored, explain, arguments
 ):
     source = f'rule "Chat" condition: {condition}'
     config, adapters = _configuration(source, feature)
@@ -112,9 +112,13 @@ def test_chat_argument_validation_does_not_depend_on_unread_features(
         result = DSLScanner(config, input_adapters=adapters).scan_data(
             _chat(arguments), enable_explain=explain
         )
-    assert result.completion_state == "invalid"
-    assert result.rule_matches == []
-    assert result.validation_error
+    faults = reads_bad_arguments and arguments == '{"q":1e999}'
+    assert result.completion_state == ("incomplete" if faults else "complete")
+    assert result.rule_matches == (["Chat"] if matches else [])
+    assert result.validation_error is None
+    assert set(result.evaluation_errors or {}) == ({"Chat"} if faults else set())
+    if faults:
+        assert result.evaluation_error_categories["Chat"] == "invalid_input"
 
 
 @pytest.mark.parametrize("adapted", [False, True])
@@ -128,7 +132,8 @@ def test_bad_chat_arguments_do_not_fail_independent_inputs_tools_or_constants(
         inputs=INPUTS,
         safety_limits=SafetyLimits(rule_timeout=None),
         quarry_rule_texts=(
-            'rule "Chat" condition: called_tool("lookup")',
+            'rule "Chat" condition: any c in get_tool_calls("lookup") where c.arguments.q contains "hi"',
+            'rule "NameOnly" condition: called_tool("lookup")',
             'rule "Memory" condition: any w in memory.writes where w.content == "safe"',
             'rule "Tools" condition: any t in tools where t.name == "lookup"',
             'rule "Constant" condition: true',
@@ -137,14 +142,14 @@ def test_bad_chat_arguments_do_not_fail_independent_inputs_tools_or_constants(
     )
     data = {"memory": MEMORY, "tools": TOOLS}
     if adapted:
-        data["native"] = _chat("{not valid json")
+        data["native"] = _chat('{"q":1e999}')
     else:
-        data.update(_chat("{not valid json"))
-    subset = {"Memory", "Tools", "Constant"} | ({"Chat"} if selected_chat else set())
+        data.update(_chat('{"q":1e999}'))
+    subset = {"Memory", "Tools", "Constant", "NameOnly"} | ({"Chat"} if selected_chat else set())
     result = DSLScanner(
         config, input_adapters={"owned-chat": ChatAdapter()} if adapted else {}
     ).scan_data(data, enable_explain=explain, rules_subset=subset)
-    assert set(result.rule_matches) == {"Memory", "Tools", "Constant"}
+    assert set(result.rule_matches) == {"Memory", "Tools", "Constant", "NameOnly"}
     assert result.completion_state == ("incomplete" if selected_chat else "complete")
     assert set(result.evaluation_errors or {}) == ({"Chat"} if selected_chat else set())
 
@@ -235,12 +240,13 @@ def test_bad_chat_does_not_poison_an_independent_input_only_clock(bounded):
         inputs=INPUTS,
         safety_limits=SafetyLimits(rule_timeout=None),
         quarry_rule_texts=(
-            'rule "Chat" condition: called_tool("lookup")',
+            'rule "Chat" condition: any c in get_tool_calls("lookup") where c.arguments.q contains "hi"',
+            'rule "NameOnly" condition: called_tool("lookup")',
             f'rule "Flow" condition: (any w in memory.writes where w.id == "w2") {op} (any w in memory.writes where w.id == "w1")',
             'rule "Constant" condition: true',
         ),
     )
-    data = _chat("{not valid json")
+    data = _chat('{"q":1e999}')
     data.update(
         {
             "memory": {"writes": [{"id": name, "content": "safe"} for name in ["w1", "w2"]]},
@@ -255,8 +261,9 @@ def test_bad_chat_does_not_poison_an_independent_input_only_clock(bounded):
         }
     )
     result = DSLScanner(config).scan_data(data)
-    assert set(result.rule_matches) == ({"Constant"} if bounded else {"Constant", "Flow"})
-    assert set(result.evaluation_errors) == ({"Chat", "Flow"} if bounded else {"Chat"})
+    assert set(result.rule_matches) == {"Constant", "Flow", "NameOnly"}
+    assert set(result.evaluation_errors) == {"Chat"}
+    assert result.evaluation_error_categories["Chat"] == "invalid_input"
 
 
 def test_valid_wide_argument_values_keep_exact_comparisons_with_declared_inputs():
@@ -292,8 +299,11 @@ def test_valid_clock_items_are_still_counted_by_bounded_flows(intervening_item):
 
 
 @pytest.mark.parametrize("feature", ["declared", "adapter"])
-def test_argument_size_limits_precede_new_eager_decode(feature, monkeypatch):
-    config, adapters = _configuration('rule "Chat" condition: called_tool("lookup")', feature)
+def test_argument_size_limits_precede_argument_decode(feature, monkeypatch):
+    config, adapters = _configuration(
+        'rule "Chat" condition: any c in get_tool_calls("lookup") where c.arguments.q contains "hi"',
+        feature,
+    )
     config = replace(
         config, safety_limits=SafetyLimits(rule_timeout=None, max_tool_argument_size=16)
     )
@@ -301,7 +311,7 @@ def test_argument_size_limits_precede_new_eager_decode(feature, monkeypatch):
     def unexpected_decode(*args, **kwargs):
         pytest.fail("argument decoding happened before size-limit refusal")
 
-    monkeypatch.setattr("quarry.scanner.validate_conversation_arguments", unexpected_decode)
+    monkeypatch.setattr("quarry.types.messages.decode_tool_arguments", unexpected_decode)
     result = DSLScanner(config, input_adapters=adapters).scan_data(_chat("{" + "x" * 100))
     assert result.completion_state == "invalid" and result.rule_matches == []
     assert "max_tool_argument_size" in result.validation_error
@@ -344,11 +354,13 @@ def test_bad_chat_cannot_reach_a_model_or_explanation_call(restored, explain, mo
         require_rules=False,
     )
     config = replace(config, quarry_rule_texts=(source,))
+    chat = _chat("{not valid json")
+    chat["messages"][0]["tool_calls"][0]["function"]["arguments"] = 17
     if restored:
         policy = compile_policy(source, runtime_config=config)
         policy = load_compiled_policy(policy.to_bytes(), runtime_config=config)
-        result = policy.scan(_chat("{not valid json"), explain=explain)
+        result = policy.scan(chat, explain=explain)
     else:
-        result = DSLScanner(config).scan_data(_chat("{not valid json"), enable_explain=explain)
-    assert result.completion_state == "invalid" and result.rule_matches == []
+        result = DSLScanner(config).scan_data(chat, enable_explain=explain)
+    assert not result.is_complete and result.rule_matches == []
     assert adapter.calls == 0

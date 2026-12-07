@@ -59,7 +59,7 @@ from quarry.types.dsl import (
 )
 from quarry.types.dsl.string_ops import StringModifiers
 from quarry.types.exceptions import ConversationValidationError, EvaluationError
-from quarry.types.messages import Messages
+from quarry.types.messages import Messages, load_tool_arguments
 from quarry.types.rules import DSLRule
 from quarry.types.text_resources import TEXT_REF_FUNCTION
 
@@ -282,8 +282,10 @@ def _is_model_expression_root(node: ConditionNode) -> bool:
     expression reads ``join()`` and a map comprehension, so the compiler also types their
     fields, and it rejects every other use of them with a dedicated message."""
 
-    return isinstance(node, ModelCall | MapComprehension) or (
-        isinstance(node, FunctionCall) and node.name == "join"
+    return (
+        (isinstance(node, AnyComprehension) and node.variable.startswith("\x00composed"))
+        or isinstance(node, ModelCall | MapComprehension)
+        or (isinstance(node, FunctionCall) and node.name == "join")
     )
 
 
@@ -604,11 +606,10 @@ def _validate_message_content(
 
 
 def validate_conversation_arguments(messages: Messages) -> None:
-    """Validate every canonical tool call after the scanner's raw-size preflight.
+    """Explicitly validate every canonical call using the strict object contract.
 
-    Touching ``ToolCall.arguments`` uses the same decoder as rule evaluation.
-    Remember raw strings to skip repeated validation, then discard decoded
-    trees so a large name-only scan does not retain them until rule evaluation.
+    The scanner leaves named arguments lazy. Direct callers can opt into this eager
+    check, which shares the numeric/depth decoder and drops temporary decoded values.
     """
 
     validated: set[str] = set()
@@ -618,7 +619,7 @@ def validate_conversation_arguments(messages: Messages) -> None:
             # limits enabled, max_tool_argument_size bounds one decode; check
             # between calls so a collection cannot outlive the request budget.
             raise_if_evaluation_expired()
-            arguments = call.raw_arguments
+            arguments = call.function.arguments
             # The wire contract accepts str subclasses. Avoid their custom
             # hash/equality methods when looking up repeated arguments.
             cacheable = type(arguments) is str
@@ -627,8 +628,22 @@ def validate_conversation_arguments(messages: Messages) -> None:
                 raise_if_evaluation_expired()
                 continue
             try:
-                decoded = call.arguments
+                decoded = load_tool_arguments(
+                    arguments,
+                    messages.max_nesting_depth,
+                    f"messages[{call.message_index}].tool_calls[{call_index}].function.arguments",
+                )
+                if not isinstance(decoded, dict):
+                    raise ConversationValidationError(
+                        f"Assistant message at index {call.message_index} has non-object JSON in "
+                        f"tool_calls[{call_index}].function.arguments; expected a JSON object"
+                    )
                 del decoded
+            except ValueError as exc:
+                raise ConversationValidationError(
+                    f"Assistant message at index {call.message_index} has malformed JSON in "
+                    f"tool_calls[{call_index}].function.arguments"
+                ) from exc
             except EvaluationError as exc:
                 raise_if_evaluation_expired()
                 raise ConversationValidationError(
@@ -702,9 +717,9 @@ def validate_conversation(
 
     ``parse_arguments=False`` is used by the scanner before safety-limit
     preflight. It validates the argument field's wire type without parsing a
-    potentially oversized blob; the scanner validates every argument object
-    after limits have been applied. ``max_nesting_depth`` bounds the JSON
-    nesting of message content, tool definitions, and (when ``parse_arguments``
+    potentially oversized blob. Named arguments are decoded by their readers.
+    The explicit ``parse_arguments=True`` validator remains strict.
+    ``max_nesting_depth`` bounds the nesting of message content, tool definitions, and (when ``parse_arguments``
     is set) tool-call arguments — the same limit the lazy ``ToolCall.arguments``
     decoder enforces. Raw JSON containers and object keys must use exact built-in
     types so validation cannot execute overridable accessors between total-size
@@ -713,14 +728,11 @@ def validate_conversation(
     """
 
     if (
-        isinstance(max_nesting_depth, bool)
-        or not isinstance(max_nesting_depth, int)
+        type(max_nesting_depth) is bool
+        or type(max_nesting_depth) is not int
         or not 1 <= max_nesting_depth <= 100
     ):
         raise ConversationValidationError("max_nesting_depth must be an integer from 1 to 100")
-
-    if allowed_roles is None:
-        allowed_roles = OPENAI_MESSAGE_ROLES
 
     messages, tools = validate_conversation_top_level(data)
     _validate_raw_json_container_types(messages)
@@ -729,8 +741,6 @@ def validate_conversation(
 
     if not messages and not allow_empty:
         raise ConversationValidationError("'messages' list is empty. Nothing to scan.")
-
-    seen_call_ids: set[str] = set()
 
     for i, msg in enumerate(messages):
         if type(msg) is not dict:
@@ -745,108 +755,61 @@ def validate_conversation(
             )
 
         role = msg["role"]
-        if type(role) is not str:
+        if type(role) is not str or (allowed_roles is not None and role not in allowed_roles):
             raise ConversationValidationError(
-                f"Message at index {i} role must be an exact built-in string"
+                f"Message at index {i} must have a supported string role"
             )
-        if role not in allowed_roles:
-            raise ConversationValidationError(
-                f"Message at index {i} has invalid role '{role}'. Valid roles: "
-                f"{sorted(allowed_roles)}"
-            )
-
-        allowed_keys = (
-            OPENAI_TOOL_RESPONSE_KEYS
-            if role == "tool"
-            else frozenset({"role", "content", "tool_calls", "refusal"})
-            if role == "assistant"
-            else frozenset({"role", "content"})
+        unexpected = _unexpected_keys(
+            msg, frozenset({"role", "content", "tool_calls", "tool_call_id", "refusal"})
         )
-        unexpected = _unexpected_keys(msg, allowed_keys)
         if unexpected:
             raise ConversationValidationError(
                 f"Message at index {i} has unsupported keys: {unexpected}"
             )
-
-        if role == "tool":
-            if "content" not in msg or type(msg["content"]) is not str:
-                raise ConversationValidationError(
-                    f"Tool message at index {i} must have string 'content'"
-                )
-            if type(msg.get("tool_call_id")) is not str or not msg["tool_call_id"]:
-                raise ConversationValidationError(
-                    f"Tool message at index {i} must have a non-empty string 'tool_call_id'"
-                )
-        elif "content" not in msg and "tool_calls" not in msg and "refusal" not in msg:
+        if not any(key in msg for key in ("content", "tool_calls", "refusal")):
             raise ConversationValidationError(
                 f"Message at index {i} (role={role}) missing both 'content' and 'tool_calls'. "
                 "Messages must have at least one of these fields."
             )
-
-        if role in {"system", "developer", "user"} and "content" not in msg:
+        content_roles = {"system", "developer", "user", "tool"}
+        if role in content_roles and "content" not in msg:
             raise ConversationValidationError(
                 f"{role.title()} message at index {i} must have 'content'"
             )
-        if role in {"system", "developer", "user"}:
-            _validate_message_content(msg["content"], i, max_nesting_depth)
-
-        if role == "assistant":
-            if "refusal" in msg and msg["refusal"] is not None and type(msg["refusal"]) is not str:
+        if "content" in msg:
+            _validate_message_content(
+                msg["content"], i, max_nesting_depth, allow_null=role not in content_roles
+            )
+        if "refusal" in msg and msg["refusal"] is not None and type(msg["refusal"]) is not str:
+            raise ConversationValidationError(
+                f"Message at index {i} 'refusal' must be a string or null"
+            )
+        if "tool_call_id" in msg:
+            identifier = msg["tool_call_id"]
+            if role in {"system", "developer", "user"}:
+                valid_id = type(identifier) is str and bool(identifier)
+            else:
+                valid_id = identifier is None or type(identifier) is str
+            if not valid_id:
                 raise ConversationValidationError(
-                    f"Assistant message at index {i} 'refusal' must be a string or null"
+                    f"Message at index {i} has an invalid 'tool_call_id' type"
                 )
-            if "content" in msg:
-                _validate_message_content(msg["content"], i, max_nesting_depth, allow_null=True)
-            elif "tool_calls" not in msg and "refusal" not in msg:
+        if "tool_calls" in msg:
+            tool_calls = msg["tool_calls"]
+            if type(tool_calls) is not list or not tool_calls:
                 raise ConversationValidationError(
-                    f"Assistant message at index {i} must have 'content', 'tool_calls', "
-                    "or 'refusal'"
+                    f"Message at index {i} 'tool_calls' must be a non-empty list"
                 )
-            if "tool_calls" in msg:
-                tool_calls = msg["tool_calls"]
-                if type(tool_calls) is not list or not tool_calls:
-                    raise ConversationValidationError(
-                        f"Assistant message at index {i} 'tool_calls' must be a non-empty list"
-                    )
-                for call_index, tool_call in enumerate(tool_calls):
-                    _validate_tool_call(
-                        tool_call,
-                        message_index=i,
-                        call_index=call_index,
-                        seen_call_ids=seen_call_ids,
-                        parse_arguments=parse_arguments,
-                        max_nesting_depth=max_nesting_depth,
-                    )
-
-    # Validate tool responses after calls are seen so references are unambiguous.
-    call_message_indices = {
-        tool_call["id"]: message_index
-        for message_index, message in enumerate(messages)
-        if message["role"] == "assistant"
-        for tool_call in message.get("tool_calls", [])
-    }
-    seen_response_ids: set[str] = set()
-    for i, msg in enumerate(messages):
-        if msg["role"] != "tool":
-            continue
-        tool_call_id = msg["tool_call_id"]
-        if tool_call_id not in seen_call_ids:
-            raise ConversationValidationError(
-                f"Tool message at index {i} references unknown tool_call_id '{tool_call_id}'"
-            )
-        if call_message_indices[tool_call_id] >= i:
-            raise ConversationValidationError(
-                f"Tool message at index {i} references tool_call_id '{tool_call_id}' "
-                "before its assistant tool call"
-            )
-        if tool_call_id in seen_response_ids:
-            raise ConversationValidationError(
-                f"Tool message at index {i} duplicates response for tool_call_id '{tool_call_id}'"
-            )
-        seen_response_ids.add(tool_call_id)
+            for call_index, tool_call in enumerate(tool_calls):
+                _validate_tool_call(
+                    tool_call,
+                    message_index=i,
+                    call_index=call_index,
+                    parse_arguments=parse_arguments,
+                    max_nesting_depth=max_nesting_depth,
+                )
 
     if tools is not None:
-        tool_names: set[str] = set()
         tool_schema_budget = _JsonTreeBudget()
         for i, tool in enumerate(tools):
             if type(tool) is not dict:
@@ -857,15 +820,10 @@ def validate_conversation(
                     f"Tool at index {i} has unsupported keys: "
                     f"{_unexpected_keys(tool, OPENAI_TOOL_KEYS)}. Expected OpenAI tool fields."
                 )
-            tool_type = tool.get("type")
-            if (
-                type(tool_type) is not str
-                or tool_type != "function"
-                or type(tool.get("function")) is not dict
-            ):
+            if type(tool.get("type")) is not str or type(tool.get("function")) is not dict:
                 raise ConversationValidationError(
                     f"Tool at index {i} has invalid format. "
-                    "Expected OpenAI format with type='function' and a function object. "
+                    "Expected an OpenAI tool with a string type and a function object. "
                     f"Got keys: {list(tool.keys())}"
                 )
             function = cast(dict[str, Any], tool["function"])
@@ -874,9 +832,9 @@ def validate_conversation(
                 raise ConversationValidationError(
                     f"Tool at index {i} function has unsupported keys: {unexpected_function_keys}"
                 )
-            if type(function.get("name")) is not str or not function["name"]:
+            if type(function.get("name")) is not str:
                 raise ConversationValidationError(
-                    f"Tool at index {i} function must have a non-empty string 'name'"
+                    f"Tool at index {i} function must have a string 'name'"
                 )
             if "description" in function and type(function["description"]) is not str:
                 raise ConversationValidationError(
@@ -896,20 +854,12 @@ def validate_conversation(
                     budget=tool_schema_budget,
                 )
 
-            tool_name = function["name"]
-            if tool_name in tool_names:
-                raise ConversationValidationError(
-                    f"Tool definitions contain duplicate function name '{tool_name}'"
-                )
-            tool_names.add(tool_name)
-
 
 def _validate_tool_call(
     tool_call: object,
     *,
     message_index: int,
     call_index: int,
-    seen_call_ids: set[str],
     parse_arguments: bool,
     max_nesting_depth: int = 100,
 ) -> None:
@@ -928,24 +878,14 @@ def _validate_tool_call(
             f"has unsupported keys: {unexpected}"
         )
     call_id = tool_call.get("id")
-    if type(call_id) is not str or not call_id:
+    if call_id is not None and type(call_id) is not str:
+        raise ConversationValidationError(
+            f"Assistant message at index {message_index} tool_calls[{call_index}] 'id' must be a string or null"
+        )
+    if type(tool_call.get("type")) is not str or type(tool_call.get("function")) is not dict:
         raise ConversationValidationError(
             f"Assistant message at index {message_index} tool_calls[{call_index}] "
-            "must have a non-empty string 'id'"
-        )
-    if call_id in seen_call_ids:
-        raise ConversationValidationError(
-            f"Duplicate tool-call id '{call_id}' at assistant message index {message_index}"
-        )
-    tool_type = tool_call.get("type")
-    if (
-        type(tool_type) is not str
-        or tool_type != "function"
-        or type(tool_call.get("function")) is not dict
-    ):
-        raise ConversationValidationError(
-            f"Assistant message at index {message_index} tool_calls[{call_index}] "
-            "must use type='function' with a function object"
+            "must have a string type and a function object"
         )
     function = tool_call["function"]
     unexpected_function_keys = _unexpected_keys(function, frozenset({"name", "arguments"}))
@@ -954,10 +894,10 @@ def _validate_tool_call(
             f"Assistant message at index {message_index} tool_calls[{call_index}].function "
             f"has unsupported keys: {unexpected_function_keys}"
         )
-    if type(function.get("name")) is not str or not function["name"]:
+    if type(function.get("name")) is not str:
         raise ConversationValidationError(
             f"Assistant message at index {message_index} tool_calls[{call_index}] "
-            "function must have a non-empty string 'name'"
+            "function must have a string 'name'"
         )
     if not issubclass(type(function.get("arguments")), str):
         raise ConversationValidationError(
@@ -965,7 +905,6 @@ def _validate_tool_call(
             "function 'arguments' must be a JSON string"
         )
 
-    seen_call_ids.add(call_id)
     if parse_arguments:
         _validate_json_arguments(
             function["arguments"], message_index, call_index, max_nesting_depth

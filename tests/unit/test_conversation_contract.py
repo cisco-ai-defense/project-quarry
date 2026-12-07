@@ -54,11 +54,6 @@ _HELLO = {"role": "user", "content": "hello"}
 @pytest.mark.parametrize(
     ("conversation", "reason"),
     [
-        pytest.param(
-            {"messages": [_HELLO, {"role": "platform", "content": "x"}]},
-            "invalid role 'platform'",
-            id="unknown-role",
-        ),
         pytest.param({"messages": [{"content": "Hello"}]}, "missing 'role' key", id="no-role"),
         pytest.param(
             {"messages": [{"role": "user"}]},
@@ -82,34 +77,8 @@ _HELLO = {"role": "user", "content": "hello"}
         ),
         pytest.param(
             {"messages": [_HELLO], "tools": [{"type": "function"}]},
-            "Expected OpenAI format with type='function'",
+            "a string type and a function object",
             id="tool-without-function",
-        ),
-        pytest.param(
-            {
-                "messages": [
-                    {"role": "assistant", "tool_calls": [_call("duplicate")]},
-                    {"role": "assistant", "tool_calls": [_call("duplicate")]},
-                ]
-            },
-            "Duplicate tool-call id 'duplicate'",
-            id="duplicate-call-id",
-        ),
-        pytest.param(
-            {"messages": [{"role": "tool", "tool_call_id": "missing", "content": "result"}]},
-            "unknown tool_call_id 'missing'",
-            id="orphan-response",
-        ),
-        pytest.param(
-            {
-                "messages": [
-                    {"role": "assistant", "tool_calls": [_call()]},
-                    {"role": "tool", "tool_call_id": "call_1", "content": "first"},
-                    {"role": "tool", "tool_call_id": "call_1", "content": "second"},
-                ]
-            },
-            "duplicates response for tool_call_id 'call_1'",
-            id="second-response",
         ),
         pytest.param(
             {"messages": [{"role": "assistant", "refusal": 7}]},
@@ -191,23 +160,8 @@ _HELLO = {"role": "user", "content": "hello"}
         ),
         pytest.param(
             {"messages": [{"role": "tool", "tool_call_id": "call_1", "content": ["result"]}]},
-            "Tool message at index 0 must have string 'content'",
+            "Message at index 0 content[0] must be an object",
             id="tool-content-parts",
-        ),
-        pytest.param(
-            {"messages": [{"role": "tool", "tool_call_id": "", "content": "result"}]},
-            "non-empty string 'tool_call_id'",
-            id="empty-tool-call-id",
-        ),
-        pytest.param(
-            {
-                "messages": [
-                    {"role": "tool", "tool_call_id": "call_1", "content": "early"},
-                    {"role": "assistant", "tool_calls": [_call()]},
-                ]
-            },
-            "before its assistant tool call",
-            id="response-before-call",
         ),
         pytest.param(
             {"messages": [{"role": "assistant", "tool_calls": ["call_1"]}]},
@@ -218,16 +172,6 @@ _HELLO = {"role": "user", "content": "hello"}
             {"messages": [{"role": "assistant", "tool_calls": [{**_call(), "index": 0}]}]},
             "tool_calls[0] has unsupported keys: ['index']",
             id="streaming-index-on-call",
-        ),
-        pytest.param(
-            {"messages": [{"role": "assistant", "tool_calls": [_call("")]}]},
-            "must have a non-empty string 'id'",
-            id="empty-call-id",
-        ),
-        pytest.param(
-            {"messages": [{"role": "assistant", "tool_calls": [{**_call(), "type": "custom"}]}]},
-            "must use type='function' with a function object",
-            id="custom-call-type",
         ),
         pytest.param(
             {
@@ -242,11 +186,6 @@ _HELLO = {"role": "user", "content": "hello"}
             },
             "tool_calls[0].function has unsupported keys: ['id']",
             id="extra-call-function-key",
-        ),
-        pytest.param(
-            {"messages": [{"role": "assistant", "tool_calls": [_call(name="")]}]},
-            "function must have a non-empty string 'name'",
-            id="empty-call-name",
         ),
         pytest.param(
             {
@@ -279,11 +218,6 @@ _HELLO = {"role": "user", "content": "hello"}
             id="strict-tool-function",
         ),
         pytest.param(
-            {"messages": [_HELLO], "tools": [{"type": "function", "function": {"name": ""}}]},
-            "function must have a non-empty string 'name'",
-            id="empty-tool-name",
-        ),
-        pytest.param(
             {
                 "messages": [_HELLO],
                 "tools": [{"type": "function", "function": {"name": "f", "description": 1}}],
@@ -299,11 +233,6 @@ _HELLO = {"role": "user", "content": "hello"}
             "function 'parameters' must be an object",
             id="string-tool-parameters",
         ),
-        pytest.param(
-            {"messages": [_HELLO], "tools": [_tool(), _tool()]},
-            "duplicate function name 'read_file'",
-            id="duplicate-tool-name",
-        ),
     ],
 )
 def test_a_conversation_outside_the_openai_contract_is_invalid(conversation, reason) -> None:
@@ -313,6 +242,78 @@ def test_a_conversation_outside_the_openai_contract_is_invalid(conversation, rea
     assert reason in result.validation_error
     with pytest.raises(ConversationValidationError):
         result.raise_for_status()
+
+
+@pytest.mark.parametrize(
+    ("conversation", "condition"),
+    [
+        pytest.param(
+            {"messages": [_HELLO, {"role": "platform", "content": "x"}]},
+            'any m in messages where m.content contains "x"',
+            id="unknown-role",
+        ),
+        pytest.param(
+            {
+                "messages": [
+                    {"role": "assistant", "tool_calls": [_call("duplicate")]},
+                    {"role": "assistant", "tool_calls": [_call("duplicate")]},
+                ]
+            },
+            'any c in tool_calls where c.id == "duplicate"',
+            id="duplicate-call-id",
+        ),
+        pytest.param(
+            {"messages": [{"role": "tool", "tool_call_id": "missing", "content": "result"}]},
+            'all r in tool_responses where r.tool_call_id == "call_1"',
+            id="orphan-response",
+        ),
+        pytest.param(
+            {
+                "messages": [
+                    {"role": "assistant", "tool_calls": [_call()]},
+                    {"role": "tool", "tool_call_id": "call_1", "content": "first"},
+                    {"role": "tool", "tool_call_id": "call_1", "content": "second"},
+                ]
+            },
+            'all r in tool_responses where r.tool_call_id == "call_1"',
+            id="second-response",
+        ),
+        pytest.param(
+            {"messages": [{"role": "tool", "tool_call_id": "", "content": "result"}]},
+            'all r in tool_responses where r.tool_call_id == "call_1"',
+            id="empty-tool-call-id",
+        ),
+        pytest.param(
+            {
+                "messages": [
+                    {"role": "tool", "tool_call_id": "call_1", "content": "early"},
+                    {"role": "assistant", "tool_calls": [_call()]},
+                ]
+            },
+            'all r in tool_responses where r.tool_call_id == "call_1"',
+            id="response-before-call",
+        ),
+        pytest.param(
+            {"messages": [{"role": "assistant", "tool_calls": [_call("")]}]},
+            'any c in tool_calls where c.id == ""',
+            id="empty-call-id",
+        ),
+    ],
+)
+def test_semantic_sender_and_link_faults_are_local_to_the_reading_rule(conversation, condition):
+    result = DSLScanner(
+        QuarryConfig(
+            quarry_rule_texts=(
+                'rule "Always" condition: true',
+                f'rule "Read" condition: {condition}',
+            )
+        )
+    ).scan_data(conversation)
+    assert result.rule_matches == ["Always"] and result.completion_state == "incomplete"
+    assert result.validation_error is None
+    assert [failure.to_dict() for failure in result.failures] == [
+        {"category": "invalid_input", "rule_name": "Read"}
+    ]
 
 
 def test_an_input_audio_part_is_part_of_the_contract() -> None:
@@ -463,19 +464,20 @@ _TWO_CALLS = {
 
 
 @pytest.mark.parametrize(
-    "condition",
+    ("condition", "matched"),
     [
-        'called_tool("lookup") and called_tool("search")',
-        'any call in get_tool_calls("lookup") where call.arguments.q contains "x"',
-        'any call in get_tool_calls("search") where call.arguments.q contains "hi"',
+        ('called_tool("lookup") and called_tool("search")', True),
+        ('any call in get_tool_calls("lookup") where call.arguments.q contains "x"', False),
+        ('any call in get_tool_calls("search") where call.arguments.q contains "hi"', True),
     ],
-    ids=["names-only", "reads-malformed", "reads-sibling"],
+    ids=["names-only", "reads-freeform", "reads-sibling"],
 )
-def test_malformed_tool_arguments_invalidate_every_rule_path(condition: str) -> None:
+def test_freeform_tool_arguments_do_not_invalidate_other_reads(
+    condition: str, matched: bool
+) -> None:
     result = _scanner(f'rule "R"\ncondition: {condition}\n').scan_data(_TWO_CALLS)
-
-    assert (result.rule_matches, result.completion_state) == ([], "invalid")
-    assert "malformed JSON" in result.validation_error
+    assert (result.rule_matches, result.completion_state) == (["R"] if matched else [], "complete")
+    assert result.validation_error is None
 
 
 @pytest.mark.parametrize(
@@ -545,7 +547,7 @@ def test_a_tool_result_exposes_its_call_id_as_id(call_id, matched) -> None:
     assert (result.rule_matches, result.is_complete) == ((["R"] if matched else []), True)
 
 
-@pytest.mark.parametrize(("depth", "outcome"), [(2, ([], "invalid")), (10, (["R"], "complete"))])
+@pytest.mark.parametrize(("depth", "outcome"), [(2, ([], "incomplete")), (10, (["R"], "complete"))])
 def test_reading_tool_arguments_deeper_than_the_nesting_limit_fails_closed(depth, outcome) -> None:
     rule = 'rule "R"\ncondition: any call in tool_calls where call.arguments.a.b.c.d == 1\n'
     deep = {
@@ -616,3 +618,27 @@ def test_the_model_receives_the_callers_transcript_losslessly(tmp_path, monkeypa
     assert result.rule_matches == ["R"]
     # Message order, text/image part order, full image bytes and detail, and the tool graph.
     assert scored == [_RICH["messages"]]
+
+
+@pytest.mark.parametrize(
+    "tools", [[{"type": "function", "function": {"name": ""}}], [_tool(), _tool()]]
+)
+def test_unreadable_offered_tools_only_fail_the_rule_that_reads_them(tools):
+    data = {"messages": [_HELLO], "tools": tools}
+    unused = _scanner().scan_data(data)
+    assert unused.is_complete and unused.rule_matches == ["R"]
+    read = _scanner('rule "R" condition: has_tool("read_file")').scan_data(data)
+    assert read.completion_state == "incomplete" and read.validation_error is None
+    assert read.failures[0].category.value == "invalid_input"
+
+
+@pytest.mark.parametrize("value", [{**_call(), "type": "custom"}, _call(name="")])
+def test_unreadable_calls_preserve_unused_verdicts_and_fail_name_reads(value):
+    data = {"messages": [{"role": "assistant", "tool_calls": [value]}]}
+    unused = _scanner().scan_data(data)
+    assert unused.is_complete and unused.rule_matches == ["R"]
+    read = _scanner(
+        'rule "R" condition: any c in tool_calls where c.name == "read_file"'
+    ).scan_data(data)
+    assert read.completion_state == "incomplete" and read.validation_error is None
+    assert read.failures[0].category.value == "invalid_input"

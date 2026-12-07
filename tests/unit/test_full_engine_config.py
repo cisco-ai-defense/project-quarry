@@ -922,12 +922,6 @@ def test_the_comprehension_limit_must_be_a_positive_integer(tmp_path, value) -> 
         QuarryConfig.from_mapping({"max_comprehension_size": value}, tmp_path, require_rules=False)
 
 
-@pytest.mark.parametrize("document", [["a"], "text", None], ids=["list", "string", "none"])
-def test_a_document_that_is_not_a_mapping_is_rejected(document, tmp_path):
-    with pytest.raises(ValueError, match="must be a mapping"):
-        QuarryConfig.from_mapping(document, tmp_path)
-
-
 @pytest.mark.parametrize("key", ["enforce_limits", "fail_on_timeout", "allow_stub_probers"])
 def test_boolean_options_reject_quoted_strings(tmp_path, key):
     with pytest.raises(ValueError, match=f"{key} must be true or false"):

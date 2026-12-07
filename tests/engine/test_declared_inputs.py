@@ -105,6 +105,72 @@ def test_compiled_policy_checks_input_declaration():
         load_compiled_policy(policy.to_bytes(), runtime_config=changed)
 
 
+def test_declarations_accept_descriptions_and_reject_rule_reserved_field_names():
+    from quarry.inputs import parse_inputs
+    from quarry.types.exceptions import ConfigurationError
+
+    declaration = parse_inputs(
+        {
+            "memory.writes": {
+                "description": "Writes recorded by the host",
+                "content": [{"name": "body", "description": "Written text"}],
+                "facts": {
+                    "metadata": {
+                        "type": "object",
+                        "description": "Extra metadata",
+                        "fields": {"label": {"type": "string", "description": "A label"}},
+                    }
+                },
+            }
+        }
+    )["memory.writes"]
+    assert declaration.describe()["description"] == "Writes recorded by the host"
+    assert declaration.describe()["content"][0]["description"] == "Written text"
+    assert (
+        declaration.describe()["facts"]["metadata"]["fields"]["label"]["description"] == "A label"
+    )
+    with pytest.raises(ConfigurationError, match="reserved by the rule language"):
+        parse_inputs({"memory.writes": {"facts": {"right_after": {"type": "string"}}}})
+
+
+def test_declared_events_count_toward_timeline_limit():
+    scanner = DSLScanner(
+        QuarryConfig(
+            config_version=2,
+            quarry_rule_texts=('rule "R"\ncondition: count(memory.writes) > 0',),
+            inputs=INPUTS,
+        ),
+        limits=SafetyLimits(rule_timeout=None, max_timeline_items=1),
+    )
+    result = scanner.scan_data({"memory": {"writes": [ITEM, {"id": "w2", "content": "y"}]}})
+    assert "timeline items; limit is 1" in result.validation_error
+
+
+def test_cross_section_until_requires_a_timeline():
+    condition = (
+        '(any w in memory.writes where w.content == "x") until '
+        '(any r in cache.reads where r.content == "y")'
+    )
+    scanner = DSLScanner(
+        QuarryConfig(
+            config_version=2,
+            quarry_rule_texts=(f'rule "R"\ncondition: {condition}',),
+            inputs={
+                "memory.writes": {"content": ["content"]},
+                "cache.reads": {"content": ["content"]},
+            },
+        ),
+        limits=SafetyLimits(rule_timeout=None),
+    )
+    result = scanner.scan_data(
+        {
+            "memory": {"writes": [{"id": "w1", "content": "x"}]},
+            "cache": {"reads": [{"id": "r1", "content": "y"}]},
+        }
+    )
+    assert result.completion_state == "incomplete"
+
+
 def test_adapter_receives_only_read_sections():
     class Sample(InputAdapter):
         name = "sample"
@@ -132,3 +198,55 @@ def test_plugin_lists_declared_inputs():
     assert plugin.reference(action="index")["inputs"]["memory.writes"]["facts"]["content"] == {
         "type": "string"
     }
+
+
+@pytest.mark.parametrize(
+    ("condition", "data", "matches"),
+    [
+        (
+            'any w in memory.notes where w.body.extract($p.spans(w.body)) contains "ignore"',
+            {"memory": {"notes": [{"id": "n1", "title": "please ", "body": "ignore this"}]}},
+            True,
+        ),
+        (
+            "any s in $p.spans(skill.instructions.body) where "
+            "s inside $q.spans(skill.instructions.body)",
+            {"skill": {"instructions": {"body": "x ignore this"}}},
+            True,
+        ),
+        (
+            "len(union($p.spans(skill.instructions.body), $q.spans(skill.instructions.body))) == 2",
+            {"skill": {"instructions": {"body": "x ignore this"}}},
+            True,
+        ),
+        (
+            "len(outermost(union($p.spans(skill.instructions.body), "
+            "$q.spans(skill.instructions.body)))) == 1",
+            {"skill": {"instructions": {"body": "x ignore this"}}},
+            True,
+        ),
+        (
+            "any w in memory.notes where any s in $p.spans(w.body) where "
+            "s inside $q.spans(skill.instructions.body)",
+            {
+                "memory": {"notes": [{"id": "n1", "title": "", "body": "ignore this"}]},
+                "skill": {"instructions": {"body": "ignore this"}},
+            },
+            False,
+        ),
+    ],
+)
+def test_input_text_spans_keep_their_source(condition, data, matches):
+    config = QuarryConfig(
+        config_version=2,
+        quarry_rule_texts=(
+            f'rule "R"\nstrings:\n    $p = "ignore"\n    $q = "ignore this"\ncondition: {condition}',
+        ),
+        inputs={
+            "memory.notes": {"content": ["title", "body"]},
+            "skill.instructions": {"single": True, "content": ["body"]},
+        },
+    )
+    result = DSLScanner(config, limits=SafetyLimits(rule_timeout=None)).scan_data(data)
+    assert result.is_complete, result.completion_issues
+    assert (result.rule_matches == ["R"]) is matches

@@ -1,5 +1,5 @@
 {
-  "compiler_version": "compiler-8",
+  "compiler_version": "compiler-21",
   "examples": [
     {
       "checks": [],
@@ -74,6 +74,15 @@
       "id": "example:compatibility-model-split",
       "requires_backend": true,
       "rule_path": "examples/compatibility-model-split.rule"
+    },
+    {
+      "checks": [],
+      "covered_item_ids": [
+        "compiler_form:messages.transform"
+      ],
+      "id": "example:content-transform",
+      "requires_backend": true,
+      "rule_path": "examples/content-transform.rule"
     },
     {
       "checks": [
@@ -213,6 +222,35 @@
       "rule_path": "examples/language-basics.rule"
     },
     {
+      "checks": [],
+      "covered_item_ids": [
+        "construct:addition",
+        "construct:conditional-value",
+        "construct:filter-comprehension"
+      ],
+      "id": "example:message-composition",
+      "requires_backend": true,
+      "rule_path": "examples/message-composition.rule"
+    },
+    {
+      "checks": [
+        {
+          "expected_match": true,
+          "input_path": "examples/message-map.matching.json"
+        },
+        {
+          "expected_match": false,
+          "input_path": "examples/message-map.non_matching.json"
+        }
+      ],
+      "covered_item_ids": [
+        "construct:map-comprehension"
+      ],
+      "id": "example:message-map",
+      "requires_backend": true,
+      "rule_path": "examples/message-map.rule"
+    },
+    {
       "checks": [
         {
           "expected_match": true,
@@ -317,6 +355,61 @@
       "id": "example:patterns-and-aliases",
       "requires_backend": false,
       "rule_path": "examples/patterns-and-aliases.rule"
+    },
+    {
+      "checks": [
+        {
+          "expected_match": true,
+          "input_path": "examples/public-rule-call.matching.json"
+        },
+        {
+          "expected_match": false,
+          "input_path": "examples/public-rule-call.non_matching.json"
+        }
+      ],
+      "covered_item_ids": [
+        "construct:imports"
+      ],
+      "id": "example:public-rule-call",
+      "requires_backend": false,
+      "rule_path": "examples/public-rule-call.rule"
+    },
+    {
+      "checks": [
+        {
+          "expected_match": true,
+          "input_path": "examples/span-inside.matching.json"
+        },
+        {
+          "expected_match": false,
+          "input_path": "examples/span-inside.non_matching.json"
+        }
+      ],
+      "covered_item_ids": [
+        "construct:inside"
+      ],
+      "id": "example:span-inside",
+      "requires_backend": false,
+      "rule_path": "examples/span-inside.rule"
+    },
+    {
+      "checks": [
+        {
+          "expected_match": true,
+          "input_path": "examples/span-lists.matching.json"
+        },
+        {
+          "expected_match": false,
+          "input_path": "examples/span-lists.non_matching.json"
+        }
+      ],
+      "covered_item_ids": [
+        "compiler_form:outermost",
+        "compiler_form:union"
+      ],
+      "id": "example:span-lists",
+      "requires_backend": false,
+      "rule_path": "examples/span-lists.rule"
     },
     {
       "checks": [
@@ -668,7 +761,7 @@
       "allowed_uses": [],
       "compiler_tags": [],
       "deprecated": false,
-      "description": "Build a one-message model input from a role and literal or field-backed content.\n\nIn a version 2 model expression, `content` can also be the text that `join()` gives.",
+      "description": "Build a one-message model input from a role and literal or field-backed content.\n\nIn a version 2 model expression, `content` can also be the text that `join()` gives.\nUse `+` to place the constructed message before, after, or between source selections.",
       "id": "compiler_form:message",
       "implicit_receiver_count": 0,
       "kind": "compiler_form",
@@ -715,6 +808,39 @@
       "source": "quarry.engine.compiler._Compiler._compile_message",
       "summary": "Build a one-message model input from a role and literal or field-backed content.",
       "syntax": null
+    },
+    {
+      "allowed_uses": [],
+      "compiler_tags": [],
+      "deprecated": false,
+      "description": "Apply one configured transform to message content.\n\nThe result keeps message roles, tool links, and source provenance. Transforms may be\nchained, filtered, sliced, composed, or passed directly to a model operation.\nLocal adapters run without model-call charges; model-backed adapters use their\nconfigured alias's call budget. Media-derived text keeps part-only source context.\nA local whole-message adapter may instead rewrite fields while preserving text.",
+      "id": "compiler_form:messages.transform",
+      "implicit_receiver_count": 1,
+      "kind": "compiler_form",
+      "name": "messages.transform",
+      "parameters": [
+        {
+          "accepted_types": [
+            "string"
+          ],
+          "allowed_values": [],
+          "default": null,
+          "field_only": false,
+          "literal_only": true,
+          "maximum": null,
+          "minimum": null,
+          "name": "name",
+          "required": true,
+          "variadic": false
+        }
+      ],
+      "replacement": null,
+      "resource_group": null,
+      "return_type": "model_input",
+      "signature": "messages.transform(name: string) -> model_input",
+      "source": "quarry.engine.compiler._Compiler._bind_content_transform",
+      "summary": "Apply one configured transform to message content.",
+      "syntax": "messages.transform(\"name\")"
     },
     {
       "allowed_uses": [],
@@ -958,7 +1084,7 @@
       ],
       "compiler_tags": [],
       "deprecated": false,
-      "description": "Return original-conversation spans from the alias-configured span operation.\n\n`messages` must be the root conversation or one of its views. Quarry reuses the raw\nclassifier response cached for the same model input. The adapter owns span decoding and\nhow the required `threshold` is applied.",
+      "description": "Return spans from the alias-configured typed message input.\n\nSource-backed characters retain exact original ranges. Constructed characters are\nexplicitly unmapped. Quarry reuses the raw classifier response cached for the same model\ninput. The adapter owns span decoding and how the required `threshold` is applied.",
       "id": "compiler_form:model.spans",
       "implicit_receiver_count": 1,
       "kind": "compiler_form",
@@ -998,7 +1124,7 @@
       "return_type": "collection<span>",
       "signature": "model.spans(messages: model_input, threshold: number) -> collection<span>",
       "source": "quarry.engine.compiler._Compiler._bind_model_spans",
-      "summary": "Return original-conversation spans from the alias-configured span operation.",
+      "summary": "Return spans from the alias-configured typed message input.",
       "syntax": "model(\"alias\").spans(messages, threshold)"
     },
     {
@@ -1142,6 +1268,43 @@
       "syntax": "model_split(\"alias\", messages, max_input_tokens)"
     },
     {
+      "allowed_uses": [
+        "condition",
+        "comprehension_source",
+        "comprehension_body"
+      ],
+      "compiler_tags": [],
+      "deprecated": false,
+      "description": "Keep spans that no other span in the list contains, in text order.",
+      "id": "compiler_form:outermost",
+      "implicit_receiver_count": 0,
+      "kind": "compiler_form",
+      "name": "outermost",
+      "parameters": [
+        {
+          "accepted_types": [
+            "collection<span>"
+          ],
+          "allowed_values": [],
+          "default": null,
+          "field_only": false,
+          "literal_only": false,
+          "maximum": null,
+          "minimum": null,
+          "name": "spans",
+          "required": true,
+          "variadic": false
+        }
+      ],
+      "replacement": null,
+      "resource_group": null,
+      "return_type": "collection<span>",
+      "signature": "outermost(spans: collection<span>) -> collection<span>",
+      "source": "quarry.engine.compiler._Compiler._bind_outermost",
+      "summary": "Keep spans that no other span in the list contains, in text order.",
+      "syntax": "outermost(spans)"
+    },
+    {
       "allowed_uses": [],
       "compiler_tags": [],
       "deprecated": false,
@@ -1211,13 +1374,64 @@
       "syntax": null
     },
     {
-      "description": "Add two numeric values.",
+      "allowed_uses": [
+        "condition",
+        "comprehension_source",
+        "comprehension_body"
+      ],
+      "compiler_tags": [],
+      "deprecated": false,
+      "description": "Combine two span lists in text order, keeping equal spans once.",
+      "id": "compiler_form:union",
+      "implicit_receiver_count": 0,
+      "kind": "compiler_form",
+      "name": "union",
+      "parameters": [
+        {
+          "accepted_types": [
+            "collection<span>"
+          ],
+          "allowed_values": [],
+          "default": null,
+          "field_only": false,
+          "literal_only": false,
+          "maximum": null,
+          "minimum": null,
+          "name": "first",
+          "required": true,
+          "variadic": false
+        },
+        {
+          "accepted_types": [
+            "collection<span>"
+          ],
+          "allowed_values": [],
+          "default": null,
+          "field_only": false,
+          "literal_only": false,
+          "maximum": null,
+          "minimum": null,
+          "name": "second",
+          "required": true,
+          "variadic": false
+        }
+      ],
+      "replacement": null,
+      "resource_group": null,
+      "return_type": "collection<span>",
+      "signature": "union(first: collection<span>, second: collection<span>) -> collection<span>",
+      "source": "quarry.engine.compiler._Compiler._bind_union",
+      "summary": "Combine two span lists in text order, keeping equal spans once.",
+      "syntax": "union(spans, spans)"
+    },
+    {
+      "description": "Add numbers or combine source-backed message selections in written order.\n\nMessage combination is available in typed model inputs. It preserves immutable values,\ncontent, provenance, written order, transcript indexes, and tool identities. It normally\nreuses message objects, but may return immutable relinked tool variants when independent\nviews must form one self-contained call/result graph; object identity is not guaranteed.",
       "handler": "add_op",
       "id": "construct:addition",
       "kind": "construct",
       "name": "addition",
       "source": "quarry.dsl.transformer.DSLTransformer.add_op",
-      "summary": "Add two numeric values.",
+      "summary": "Add numbers or combine source-backed message selections in written order.",
       "syntax": "arith_expr: arith_expr \"+\" product_expr"
     },
     {
@@ -1301,6 +1515,16 @@
       "syntax": "in_expr: arith_expr \"in\" arith_expr \"as\" IDENTIFIER"
     },
     {
+      "description": "Choose one of two compatible values using a Boolean predicate.\n\nOnly the selected branch is evaluated. Both branches must have compatible static\ntypes. A Boolean conditional can be a rule condition; other values can feed a typed\ncomparison or model input.",
+      "handler": "conditional_value",
+      "id": "construct:conditional-value",
+      "kind": "construct",
+      "name": "conditional-value",
+      "source": "quarry.dsl.transformer.DSLTransformer.conditional_value",
+      "summary": "Choose one of two compatible values using a Boolean predicate.",
+      "syntax": "conditional_expr: or_expr \"if\" or_expr \"else\" conditional_expr"
+    },
+    {
       "description": "Test whether text or a collection contains a supplied value.\n\nText comparison is case-sensitive. To match text regardless of letter case, declare the\nvalue in a `strings:` block with the `nocase` modifier and reference it here.",
       "handler": "contains_op",
       "id": "construct:contains",
@@ -1348,7 +1572,7 @@
       "name": "filter-comprehension",
       "source": "quarry.dsl.transformer.DSLTransformer.filter_comp",
       "summary": "Keep collection items that satisfy a condition.",
-      "syntax": "filter_comp: \"[\" IDENTIFIER \"for\" IDENTIFIER \"in\" expr \"if\" expr \"]\""
+      "syntax": "filter_comp: \"[\" IDENTIFIER \"for\" IDENTIFIER \"in\" or_expr [\"if\" or_expr] \"]\""
     },
     {
       "description": "Match when the left event occurs sometime after the right event.",
@@ -1451,6 +1675,26 @@
       "syntax": "comparison: in_expr \">=\" in_expr"
     },
     {
+      "description": "Name public rules to call on a messages value in `condition:`.",
+      "handler": "imports_block",
+      "id": "construct:imports",
+      "kind": "construct",
+      "name": "imports",
+      "source": "quarry.dsl.transformer.DSLTransformer.imports_block",
+      "summary": "Name public rules to call on a messages value in `condition:`.",
+      "syntax": "imports_block: \"imports:\" import_group+"
+    },
+    {
+      "description": "Test whether one span is covered by a span from the right-hand list.",
+      "handler": "inside_op",
+      "id": "construct:inside",
+      "kind": "construct",
+      "name": "inside",
+      "source": "quarry.dsl.transformer.DSLTransformer.inside_op",
+      "summary": "Test whether one span is covered by a span from the right-hand list.",
+      "syntax": "in_expr: arith_expr \"inside\" arith_expr"
+    },
+    {
       "description": "Match when the left number is less than the right number.",
       "handler": "lt_op",
       "id": "construct:less-than-comparison",
@@ -1471,14 +1715,14 @@
       "syntax": "comparison: in_expr \"<=\" in_expr"
     },
     {
-      "description": "Project each selected item for use as the first argument of `join()`.\n\nThe map is supported in `message()` content of a version 2 model input.\nIts value and optional filter cannot call a model.",
+      "description": "Project selected items into messages or text values in written order.\n\nA message-valued map can be used as typed model input. A text-valued map is\nsupported as the first argument of `join()` in `message()` content.\nThe projection and optional filter cannot call a model. Message maps keep\nsource provenance, flatten each projected message sequence in order, and\napply `max_comprehension_size` to both source and output. Structural limits\nalways cap each map at 10,000 source/output items and 2,000,000 output text\ncharacters; the existing constructed-message limits also apply.",
       "handler": "map_comp",
       "id": "construct:map-comprehension",
       "kind": "construct",
       "name": "map-comprehension",
       "source": "quarry.dsl.transformer.DSLTransformer.map_comp",
-      "summary": "Project each selected item for use as the first argument of `join()`.",
-      "syntax": "map_comp: \"[\" expr \"for\" IDENTIFIER \"in\" expr \"]\" | \"[\" expr \"for\" IDENTIFIER \"in\" expr \"if\" expr \"]\""
+      "summary": "Project selected items into messages or text values in written order.",
+      "syntax": "map_comp: \"[\" expr \"for\" IDENTIFIER \"in\" or_expr \"]\" | \"[\" expr \"for\" IDENTIFIER \"in\" or_expr \"if\" or_expr \"]\""
     },
     {
       "description": "Test whether a value or text pattern occurs in another value.",
@@ -1598,7 +1842,7 @@
       "name": "rule",
       "source": "quarry.dsl.transformer.DSLTransformer.rule",
       "summary": "Define one named rule with a required condition and optional metadata, strings, variables, parameters, and typed collection output.",
-      "syntax": "rule: \"rule\" STRING metadata_block? strings_block? variables_block? parameters_block? \"condition:\" condition collect_block?"
+      "syntax": "rule: \"rule\" STRING imports_block? metadata_block? strings_block? variables_block? parameters_block? \"condition:\" condition collect_block?"
     },
     {
       "description": "Select one collection item by position, such as `messages[-1]`.\n\nNegative positions count backward from the end of the collection.",
@@ -1756,7 +2000,7 @@
       "allowed_uses": [],
       "compiler_tags": [],
       "deprecated": false,
-      "description": "Append one text message to a model input created with `message(...)`.\n\nUse this only after a model-input value, for example\n`message(\"user\", \"hello\").add_message(\"assistant\", \"hi\")`.",
+      "description": "Append one allowlisted text message to an immutable model input.\n\nIn rules, use this after a `message(...)` constructor, for example\n`message(\"user\", \"hello\").add_message(\"assistant\", \"hi\")`.\nPython integrations may also append to a source selection; its source messages retain\nidentity and the new message has separate scan-local identity with unmapped text.",
       "id": "function:add_message",
       "implicit_receiver_count": 1,
       "kind": "function",
@@ -1801,7 +2045,7 @@
       "return_type": "model_input",
       "signature": "add_message(role: string, content: string) -> model_input",
       "source": "quarry.types.messages.Messages.add_message",
-      "summary": "Append one text message to a model input created with `message(...)`.",
+      "summary": "Append one allowlisted text message to an immutable model input.",
       "syntax": ".add_message(\"role\", content)"
     },
     {
@@ -2789,7 +3033,7 @@
       "allowed_uses": [
         "comprehension_source"
       ],
-      "description": "Assistant-role messages from the selected conversation, in source order.",
+      "description": "Assistant-role messages from this value, in its current order.",
       "domain": "event",
       "field_details": [
         {
@@ -2825,13 +3069,13 @@
       "name": "assistant_messages",
       "public_type": "collection<message>",
       "source": "quarry.types.messages.Messages.assistant_messages",
-      "summary": "Assistant-role messages from the selected conversation, in source order."
+      "summary": "Assistant-role messages from this value, in its current order."
     },
     {
       "allowed_uses": [
         "comprehension_source"
       ],
-      "description": "Developer-role messages from the selected conversation, in source order.",
+      "description": "Developer-role messages from this value, in its current order.",
       "domain": "event",
       "field_details": [
         {
@@ -2855,7 +3099,7 @@
       "name": "developer_messages",
       "public_type": "collection<message>",
       "source": "quarry.types.messages.Messages.developer_messages",
-      "summary": "Developer-role messages from the selected conversation, in source order."
+      "summary": "Developer-role messages from this value, in its current order."
     },
     {
       "allowed_uses": [
@@ -2891,7 +3135,7 @@
       "allowed_uses": [
         "comprehension_source"
       ],
-      "description": "System-role messages from the selected conversation, in source order.",
+      "description": "System-role messages from this value, in its current order.",
       "domain": "event",
       "field_details": [
         {
@@ -2915,7 +3159,7 @@
       "name": "system_messages",
       "public_type": "collection<message>",
       "source": "quarry.types.messages.Messages.system_messages",
-      "summary": "System-role messages from the selected conversation, in source order."
+      "summary": "System-role messages from this value, in its current order."
     },
     {
       "allowed_uses": [],
@@ -2964,7 +3208,7 @@
           "type": "tool_response | null"
         },
         {
-          "description": "Tool-call type; currently `function`.",
+          "description": "Raw call type; unreadable calls fail field reads.",
           "name": "type",
           "type": "string"
         }
@@ -3068,7 +3312,7 @@
           "type": "object"
         },
         {
-          "description": "Offered tool type; currently `function`.",
+          "description": "Offered tool type; rules read named function tools.",
           "name": "type",
           "type": "string"
         }
@@ -3091,7 +3335,7 @@
       "allowed_uses": [
         "comprehension_source"
       ],
-      "description": "User-role messages from the selected conversation, in source order.",
+      "description": "User-role messages from this value, in its current order.",
       "domain": "event",
       "field_details": [
         {
@@ -3103,11 +3347,17 @@
           "description": "OpenAI message role.",
           "name": "role",
           "type": "string"
+        },
+        {
+          "description": "Optional sender-supplied call ID.",
+          "name": "tool_call_id",
+          "type": "string | null"
         }
       ],
       "fields": [
         "content",
-        "role"
+        "role",
+        "tool_call_id"
       ],
       "id": "surface:user_messages",
       "kind": "surface",
@@ -3115,7 +3365,7 @@
       "name": "user_messages",
       "public_type": "collection<message>",
       "source": "quarry.types.messages.Messages.user_messages",
-      "summary": "User-role messages from the selected conversation, in source order."
+      "summary": "User-role messages from this value, in its current order."
     },
     {
       "category": "flow_word",
@@ -3254,6 +3504,15 @@
     },
     {
       "category": "operator",
+      "id": "token:else",
+      "kind": "token",
+      "reserved_for_variables": false,
+      "source": "quarry.dsl.syntax.TOKEN_RECORDS",
+      "spelling": "else",
+      "summary": "Quarry operator `else`."
+    },
+    {
+      "category": "operator",
       "id": "token:equal-comparison",
       "kind": "token",
       "reserved_for_variables": false,
@@ -3316,6 +3575,15 @@
       "summary": "Quarry operator `if`."
     },
     {
+      "category": "block_keyword",
+      "id": "token:imports",
+      "kind": "token",
+      "reserved_for_variables": false,
+      "source": "quarry.dsl.syntax.TOKEN_RECORDS",
+      "spelling": "imports:",
+      "summary": "Quarry block keyword `imports:`."
+    },
+    {
       "category": "operator",
       "id": "token:in",
       "kind": "token",
@@ -3323,6 +3591,15 @@
       "source": "quarry.dsl.syntax.TOKEN_RECORDS",
       "spelling": "in",
       "summary": "Quarry operator `in`."
+    },
+    {
+      "category": "operator",
+      "id": "token:inside",
+      "kind": "token",
+      "reserved_for_variables": false,
+      "source": "quarry.dsl.syntax.TOKEN_RECORDS",
+      "spelling": "inside",
+      "summary": "Quarry operator `inside`."
     },
     {
       "category": "punctuation",
@@ -3679,13 +3956,22 @@
   "language_version": "0.1.1",
   "operator_precedence": [
     {
+      "associativity": "right",
+      "description": "Chooses between two compatible values after evaluating a Boolean predicate.",
+      "family": "conditional value",
+      "operators": [
+        "if ... else"
+      ],
+      "precedence": 1
+    },
+    {
       "associativity": "left",
       "description": "Evaluated after `and`.",
       "family": "boolean or",
       "operators": [
         "or"
       ],
-      "precedence": 1
+      "precedence": 2
     },
     {
       "associativity": "left",
@@ -3694,7 +3980,7 @@
       "operators": [
         "and"
       ],
-      "precedence": 2
+      "precedence": 3
     },
     {
       "associativity": "right",
@@ -3703,7 +3989,7 @@
       "operators": [
         "not"
       ],
-      "precedence": 3
+      "precedence": 4
     },
     {
       "associativity": "none",
@@ -3718,7 +4004,7 @@
         "right_after",
         "until"
       ],
-      "precedence": 4
+      "precedence": 5
     },
     {
       "associativity": "none",
@@ -3732,7 +4018,7 @@
         ">=",
         "<="
       ],
-      "precedence": 5
+      "precedence": 6
     },
     {
       "associativity": "none",
@@ -3744,19 +4030,20 @@
         "~",
         "matches",
         "in",
+        "inside",
         "as"
       ],
-      "precedence": 6
+      "precedence": 7
     },
     {
       "associativity": "left",
-      "description": "Adds or subtracts numeric values.",
+      "description": "Adds or subtracts numbers; `+` also combines compatible message selections.",
       "family": "addition",
       "operators": [
         "+",
         "-"
       ],
-      "precedence": 7
+      "precedence": 8
     },
     {
       "associativity": "left",
@@ -3765,7 +4052,7 @@
       "operators": [
         "*"
       ],
-      "precedence": 8
+      "precedence": 9
     },
     {
       "associativity": "left",
@@ -3778,7 +4065,7 @@
         "[slice]",
         ".*"
       ],
-      "precedence": 9
+      "precedence": 10
     }
   ],
   "rejected_spellings": [

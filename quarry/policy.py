@@ -42,7 +42,7 @@ from quarry.safety.timer import (
     remaining_evaluation_time,
     scan_deadline,
 )
-from quarry.safety.validator import _validate_json_tree
+from quarry.safety.validator import _validate_json_tree, _validate_raw_json_container_types
 from quarry.scanner import DSLScanner
 from quarry.telemetry import add_durations, empty_model_usage, merge_model_usage
 from quarry.types.exceptions import ConversationValidationError
@@ -200,6 +200,7 @@ def _validated_sample(
     most = limits.max_total_size if limits.enforce_limits else None
     for key, value in sampled.items():
         try:
+            _validate_raw_json_container_types(value)
             _validate_json_tree(value, key, limits.max_nesting_depth)
         except ConversationValidationError:
             return None
@@ -242,6 +243,7 @@ class CompiledPolicy:
     _evidence_key: bytes = field(
         default_factory=lambda: secrets.token_bytes(32), repr=False, compare=False
     )
+    _omit_legacy_flow_requirements: bool = field(default=False, repr=False, compare=False)
 
     @property
     def parameter_schema(self) -> tuple[ParameterSpec, ...]:
@@ -272,7 +274,9 @@ class CompiledPolicy:
         key = secrets.token_bytes(32) if evidence_key is None else evidence_key
         if not isinstance(key, bytes) or len(key) < 16:
             raise ValueError("evidence_key must contain at least 16 bytes")
-        source_sha256 = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        source_sha256 = scanner.loaded_rules[rule_name].source_sha256
+        if source_sha256 is None:
+            source_sha256 = hashlib.sha256(source.encode("utf-8")).hexdigest()
         text_resources = _referenced_text_hashes(
             scanner, scanner.resource_requirements.get("text_resources", set()), key
         )
@@ -548,6 +552,8 @@ class CompiledPolicy:
             file_path=current.file_path,
             rule_matches=[],
             scan_time=add_durations(*(result.scan_time for result in observed)),
+            error=current.error,
+            error_category=current.error_category,
             timed_out_rules=[self._rule_name],
             rule_timings=averaged_timings or None,
             model_usage=merge_model_usage(result.model_usage for result in observed),
@@ -591,6 +597,7 @@ def bind_prepared_policy(
 def compile_policy(
     source: str,
     *,
+    entry_rule: str | None = None,
     policy_parameters: Mapping[str, object] | None = None,
     runtime_config: QuarryConfig | None = None,
     model_inference_backend=None,
@@ -598,7 +605,11 @@ def compile_policy(
     evidence_key: bytes | None = None,
     input_adapters: Mapping[str, InputAdapter] | None = None,
 ) -> CompiledPolicy:
-    """Compile one rule and bind its policy parameters into a reusable policy."""
+    """Compile a reusable policy for one rule and bind its policy parameters.
+
+    Supply ``entry_rule`` by name when the source includes imported helpers. With
+    an explicit entry, configured rule files can also provide imported helpers.
+    """
 
     if not isinstance(source, str) or not source.strip():
         raise ValueError("rule source must be a non-empty string")
@@ -610,15 +621,18 @@ def compile_policy(
         # prompts, and limits by reference — only the rule source differs.
         config = replace(
             runtime_config,
-            quarry_rules_paths=(),
+            quarry_rules_paths=runtime_config.quarry_rules_paths if entry_rule is not None else (),
             quarry_rule_texts=(source,),
         )
+    if entry_rule is not None and not isinstance(entry_rule, str):
+        raise ValueError(f"No compiled entry rule named {entry_rule!r}")
     scanner = DSLScanner(
         config,
         model_inference_backend=model_inference_backend,
         llm_rate_limiter=llm_rate_limiter,
         input_adapters=input_adapters,
         _allow_parameters=True,
+        _entry_rule=entry_rule,
     )
     return CompiledPolicy._from_scanner(
         scanner,

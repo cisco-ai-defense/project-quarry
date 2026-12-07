@@ -32,6 +32,7 @@ from quarry.cache.regex_cache import regex_cache
 from quarry.config import QuarryConfig
 from quarry.core.conversation import Conversation
 from quarry.core.logging import get_app_logger
+from quarry.dsl.composition import label_called_rule_artifact, link_public_rule_calls
 from quarry.dsl.functions import (
     capability_tags,
     intent_baseline,
@@ -46,8 +47,10 @@ from quarry.dsl.functions import (
     unrequested_action,
 )
 from quarry.dsl.parser import DSLParser
+from quarry.engine.atoms import Cost
 from quarry.engine.compiler import compile_rule
 from quarry.engine.contracts import CompiledRuleArtifact, ScanRecord
+from quarry.engine.decision import artifact_parts, reads_all
 from quarry.engine.events import EvaluationInput, build_evaluation_input
 from quarry.engine.executor import evaluate_async
 from quarry.engine.extension_surfaces import EVENT_SURFACES, INPUT_TEXTS, STATIC_SURFACES
@@ -56,10 +59,10 @@ from quarry.engine.flow_requirements import (
     cross_source_flow_has_candidates,
     flows_settled,
 )
+from quarry.engine.matchers import MISSING, truth
 from quarry.engine.matchers import compare as _compare
-from quarry.engine.matchers import truth
 from quarry.engine.oracle import Grounded
-from quarry.engine.witness import ModelResultEvidence, build_evidence
+from quarry.engine.witness import MAX_JUDGE_REASONS, ModelResultEvidence, build_evidence
 from quarry.input_registry import InputRegistry, MissingInputState
 from quarry.inputs import InputAdapter, load_input_adapters
 from quarry.integrations.collection import evaluate_collect_plan
@@ -70,7 +73,11 @@ from quarry.integrations.model_expression import (
 )
 from quarry.integrations.model_usage import model_call_budget
 from quarry.integrations.rate_limiter import LLMRateLimiter
-from quarry.integrations.resources import ResourceManager, ResourcePreparationError
+from quarry.integrations.resources import (
+    ResourceManager,
+    ResourcePreparationError,
+    requirements_from_artifact,
+)
 from quarry.language.runtime import (
     rejected_call_guidance,
     suggest_function_names,
@@ -94,7 +101,6 @@ from quarry.safety.validator import (
     Severity,
     _validate_json_tree,
     validate_conversation,
-    validate_conversation_arguments,
     validate_conversation_top_level,
 )
 from quarry.telemetry import ModelUsageLedger, add_durations, elapsed_seconds, merge_model_usage
@@ -105,6 +111,7 @@ from quarry.types.exceptions import (
     ConversationValidationError,
     EvaluationError,
     EvaluationTimeoutError,
+    InvalidInputError,
     LLMError,
     ModelError,
     ResourceError,
@@ -113,7 +120,8 @@ from quarry.types.exceptions import (
     RuleValidationError,
 )
 from quarry.types.failures import ScanFailureCategory, _category_from_metadata
-from quarry.types.messages import Messages, ToolCallTypeRegistry
+from quarry.types.messages import Messages, ToolCall, ToolCallTypeRegistry
+from quarry.types.origins import SourceText
 from quarry.types.parameters import ParameterValue
 from quarry.types.rules import DSLRule, ExplainLevel, ScanResult
 from quarry.types.text_resources import TextRef
@@ -126,7 +134,7 @@ def _failure_category(error: Exception) -> ScanFailureCategory:
     error_type = type(error)
     if issubclass(error_type, QuarryTimeoutError | TimeoutError | EvaluationTimeoutError):
         return ScanFailureCategory.TIMEOUT
-    if issubclass(error_type, ConversationValidationError):
+    if issubclass(error_type, ConversationValidationError | InvalidInputError):
         return ScanFailureCategory.INVALID_INPUT
     if issubclass(error_type, LLMError | ModelError):
         return ScanFailureCategory.MODEL
@@ -157,6 +165,32 @@ def _raised_timeout_result(
         rule_timings=dict(sorted((partial.rule_timings or {}).items())) or None,
         model_usage=merge_model_usage([partial.model_usage]),
     )
+
+
+def _timeline_key(item: Any) -> tuple[str, int | str]:
+    return (
+        ("tool_call_id", item.id)
+        if isinstance(item, ToolCall)
+        else ("message_index", item.message_index)
+    )
+
+
+def _project_chunk_timeline(
+    positions: Mapping[tuple[str, int | str], int],
+    extensions: tuple[tuple[int, Any], ...],
+    chunk: list[tuple[int, Any]],
+) -> list[tuple[int, Any]] | None:
+    """Keep the supplied order when a selected messages value is an ordered transcript view."""
+    selected: list[tuple[int, Any]] = []
+    previous = -1
+    for _, item in chunk:
+        position = positions.get(_timeline_key(item))
+        if position is None or position <= previous:
+            return None
+        selected.append((position, item))
+        previous = position
+    ordered = sorted((*selected, *extensions), key=lambda entry: entry[0])
+    return list(enumerate(item for _, item in ordered))
 
 
 def _required_surfaces(artifact: CompiledRuleArtifact) -> set[str]:
@@ -281,6 +315,7 @@ class DSLScanner:
         llm_rate_limiter: LLMRateLimiter | None = None,
         _allow_parameters: bool = False,
         input_adapters: Mapping[str, InputAdapter] | None = None,
+        _entry_rule: str | None = None,
     ):
         """
         Initialize scanner with config.
@@ -323,7 +358,7 @@ class DSLScanner:
         # build the ENTIRE generation (parse → validate → link → resource-prepare →
         # DFA-compile) before publishing any of it. A failure anywhere raises with the scanner
         # holding no partial state — a half-loaded ruleset can never be scanned against.
-        self._publish_generation(self._build_initial_generation())
+        self._publish_generation(self._build_initial_generation(entry_rule=_entry_rule))
 
     def _initialize_execution(
         self,
@@ -417,14 +452,16 @@ class DSLScanner:
         )
         return scanner
 
-    def _build_initial_generation(self) -> _InitialGeneration:
+    def _build_initial_generation(self, *, entry_rule: str | None = None) -> _InitialGeneration:
         """Build and prepare a complete rule generation before publishing it ."""
         rule_files = self._discover_rule_files() if self.config.quarry_rules_paths else []
-        parsed_rules = [(self._parse_rule_file(path), str(path)) for path in rule_files]
+        parsed_rules = [
+            (rule, str(path)) for path in rule_files for rule in self._parse_rule_file(path)
+        ]
 
         for i, rule_text in enumerate(self.config.quarry_rule_texts):
             source = f"inline:{i}"
-            parsed_rules.append((self._parse_rule_text(rule_text, source), source))
+            parsed_rules.extend((rule, source) for rule in self._parse_rule_text(rule_text, source))
 
         for rule, _source in parsed_rules:
             self.input_registry.rewrite_rule(rule)
@@ -470,6 +507,18 @@ class DSLScanner:
         rules: dict[str, DSLRule] = {}
         active_sources: dict[str, str] = {}
         for rule, source in parsed_rules:
+            rules[rule.name] = rule
+            active_sources[rule.name] = source
+
+        rules = link_public_rule_calls(rules, active_sources)
+        if entry_rule is not None:
+            if entry_rule not in rules:
+                raise ValueError(f"No compiled entry rule named {entry_rule!r}")
+            # Linking embeds the selected rule’s helpers in its condition.
+            rules = {entry_rule: rules[entry_rule]}
+            active_sources = {entry_rule: active_sources[entry_rule]}
+        for rule in rules.values():
+            source = active_sources[rule.name]
             self._validate_rule(rule, source)
             if rule.parameters and not self._allow_parameters:
                 raise RuleValidationError(
@@ -482,12 +531,17 @@ class DSLScanner:
                     },
                 )
 
-            rules[rule.name] = rule
-            active_sources[rule.name] = source
-
         self._link_candidate_functions(rules, active_sources)
         resource_requirements = self._prepare_candidate_resources(rules, resource_manager)
         compiled_rules = self._compile_candidate_rules(rules)
+        compiled_rules = {
+            name: label_called_rule_artifact(artifact, rules[name])
+            for name, artifact in compiled_rules.items()
+        }
+        if entry_rule is not None:
+            # Folding can remove authored references before the prepared artifact
+            # is validated or serialized. Bind the executable entry's requirements.
+            resource_requirements = requirements_from_artifact(compiled_rules[entry_rule])
 
         return _InitialGeneration(
             rules=rules,
@@ -537,18 +591,17 @@ class DSLScanner:
 
         return discovered
 
-    def _parse_rule_file(self, path: Path) -> DSLRule:
+    def _parse_rule_file(self, path: Path) -> tuple[DSLRule, ...]:
         """Read and parse one rule source without mutating scanner state."""
         try:
             rule_text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             raise RuleLoadError(str(path), "read", str(exc)) from exc
 
-        rule = self.parser.parse(rule_text, source=str(path))
-        if not isinstance(rule, DSLRule):
-            raise RuleLoadError(str(path), "parse", "Parser did not return a DSLRule")
-        rule.source_file = path
-        return rule
+        rules = self.parser.parse_many(rule_text, source=str(path))
+        for rule in rules:
+            rule.source_file = path
+        return rules
 
     def _compile_candidate_rules(self, rules: dict[str, DSLRule]) -> dict[str, Any]:
         """Compile every candidate rule to a DFA artifact .
@@ -571,6 +624,7 @@ class DSLScanner:
                         for alias, model in self.config.models.items()
                         if model.complete is not None
                     },
+                    transforms=self.config.transforms,
                 )
             finally:
                 INPUT_TEXTS.reset(texts_token)
@@ -586,13 +640,10 @@ class DSLScanner:
             logger.info(f"[STATUS] Compiled {len(compiled)} rules")
         return compiled
 
-    def _parse_rule_text(self, rule_text: str, source: str) -> DSLRule:
+    def _parse_rule_text(self, rule_text: str, source: str) -> tuple[DSLRule, ...]:
         """Parse a rule from an inline text string without filesystem access."""
 
-        rule = self.parser.parse(rule_text, source=source)
-        if not isinstance(rule, DSLRule):
-            raise RuleLoadError(source, "parse", "Parser did not return a DSLRule")
-        return rule
+        return self.parser.parse_many(rule_text, source=source)
 
     def _prepare_candidate_resources(
         self,
@@ -709,7 +760,12 @@ class DSLScanner:
                 )
 
     def _make_async_detector(
-        self, rule_ctx: ScanContext, *, explain: bool = False, regex_backend=None
+        self,
+        rule_ctx: ScanContext,
+        *,
+        artifact: CompiledRuleArtifact | None = None,
+        explain: bool = False,
+        regex_backend=None,
     ):
         """Build the async external-atom grounding backend for one rule evaluation.
 
@@ -775,6 +831,188 @@ class DSLScanner:
         async def detector(spec, text: str | tuple[str, ...], event=None) -> bool | Grounded:
             name = spec.detector
             arg = spec.detector_arg
+            if name == "split":
+                if artifact is None or spec.atom_id not in artifact.split_checks:
+                    raise ValueError("compiled rule is missing its called-rule check")
+                trace = ModelExpressionTrace() if explain else None
+                selected = await evaluate_model_expression(
+                    spec.model_expression,
+                    rule_ctx,
+                    event=event,
+                    trace=trace,
+                    regex_backend=regex_backend,
+                )
+                if selected is MISSING:
+                    selected = rule_ctx.conversation.messages[0:0]
+                if not isinstance(selected, Messages):
+                    raise TypeError("called rule input must be a Messages value")
+                nested_ctx = rule_ctx.copy()
+                nested_ctx.conversation = Conversation._from_parts(
+                    selected,
+                    rule_ctx.conversation._tools,
+                    tools_supplied=rule_ctx.conversation._tools_supplied,
+                )
+                nested_ctx._timeline_cache = None
+                nested_ctx.evaluation_warnings = rule_ctx.evaluation_warnings
+                check = artifact.split_checks[spec.atom_id]
+                uses_events = bool(check.read_surfaces & self.input_registry.event_surfaces)
+                nested_ctx.ordered_timeline = None
+                if not uses_events:
+                    nested_ctx.extension_event_surfaces = {}
+                    nested_ctx.extension_event_sequence = ()
+                elif rule_ctx.ordered_timeline is not None:
+                    extension_ids = {id(item) for item in rule_ctx.extension_event_sequence}
+                    nested_ctx.extension_event_sequence = tuple(
+                        item for _, item in rule_ctx.ordered_timeline if id(item) in extension_ids
+                    )
+                    if check.orders_input_items and selected.shares_root_with(
+                        rule_ctx.conversation.messages
+                    ):
+                        positions = {
+                            _timeline_key(item): position
+                            for position, item in rule_ctx.ordered_timeline
+                            if id(item) not in extension_ids
+                        }
+                        extensions = tuple(
+                            (position, item)
+                            for position, item in rule_ctx.ordered_timeline
+                            if id(item) in extension_ids
+                        )
+                        nested_ctx.ordered_timeline = _project_chunk_timeline(
+                            positions, extensions, nested_ctx.timeline
+                        )
+                nested_input = build_evaluation_input(nested_ctx)
+                if (
+                    uses_events
+                    and nested_ctx.ordered_timeline is None
+                    and check.flow_requirements
+                    and cross_source_flow_has_candidates(
+                        check,
+                        nested_input,
+                        regex_backend or RE2_REGEX,
+                        raise_if_evaluation_expired,
+                    )
+                ):
+                    if rule_ctx.ordered_timeline is None:
+                        raise ConversationValidationError(
+                            "An explicit timeline is required for before/after across "
+                            "conversation and input items"
+                        )
+                    raise ConversationValidationError(
+                        "The input timeline cannot order a derived messages check"
+                    )
+                # A called rule has the same model-input preflight as a top-level
+                # rule, against the actual selected conversation.
+                self._reject_out_of_range_dynamic_indexes(check, nested_ctx.conversation)
+                nested_detector = self._make_async_detector(
+                    nested_ctx,
+                    artifact=check,
+                    explain=explain,
+                    regex_backend=regex_backend,
+                )
+                evidence: list[ModelResultEvidence] = []
+
+                async def grounded(nested_spec, nested_text, nested_event=None):
+                    result = await nested_detector(nested_spec, nested_text, nested_event)
+                    if isinstance(result, Grounded) and isinstance(
+                        result.evidence, ModelResultEvidence
+                    ):
+                        evidence.append(result.evidence)
+                    return result
+
+                nested = await evaluate_async(
+                    check,
+                    nested_input,
+                    async_detector=grounded,
+                    async_collector=self._make_async_collector(
+                        nested_ctx, regex_backend=regex_backend
+                    ),
+                    regex_backend=regex_backend,
+                    minimize_witness=False,
+                    record_trace=False,
+                    time_left=remaining_evaluation_time,
+                )
+                if not explain:
+                    return nested.matched
+                measured = evidence[0] if len(evidence) == 1 else None
+                score = None if measured is None else measured.expression_value
+                score = (
+                    float(score)
+                    if isinstance(score, int | float) and not isinstance(score, bool)
+                    else None
+                )
+                if selected.shares_root_with(rule_ctx.conversation.messages):
+                    all_pieces = [
+                        selected[index : index + 1].span.to_dict() for index in range(len(selected))
+                    ]
+                    constructed = False
+                else:
+                    all_pieces = []
+                    constructed = False
+                    for ordinal in selected._ordinals:
+                        origin = selected._root._origins[ordinal]
+                        if origin is None:
+                            constructed = True
+                            continue
+                        item = selected._root._items[ordinal]
+                        all_pieces.extend(
+                            SourceText(item.content, origin, item.message_index).pieces(
+                                0, len(item.content)
+                            )
+                        )
+                pieces = all_pieces[:16]
+                chunk = {
+                    "ordinal": 0,
+                    "context": None,
+                    "pieces": pieces,
+                    "outcome": nested.matched,
+                    "value": score,
+                    "refused": any(item.refusals for item in evidence),
+                }
+                if len(all_pieces) > len(pieces):
+                    chunk["omitted_pieces"] = len(all_pieces) - len(pieces)
+                if constructed:
+                    chunk["constructed"] = True
+                summary = {"chunks": [chunk]}
+                if nested.matched:
+                    summary["deciding"] = 0
+                assert trace is not None
+                judge_reasons = list(trace.judge_reasons)
+                omitted_judge_reasons = trace.omitted_judge_reasons
+                call_count = len(trace.calls)
+                for item in evidence:
+                    for ordinal, model, reason in item.judge_reasons:
+                        if len(judge_reasons) < MAX_JUDGE_REASONS:
+                            judge_reasons.append((call_count + ordinal, model, reason))
+                        else:
+                            omitted_judge_reasons += 1
+                    omitted_judge_reasons += item.omitted_judge_reasons
+                    call_count += item._call_count
+                return Grounded(
+                    nested.matched,
+                    ModelResultEvidence.bounded(
+                        operation="messages",
+                        models=[
+                            *(call[0] for call in trace.calls),
+                            *(model for item in evidence for model in item.models),
+                        ],
+                        arguments=[
+                            *((f"parameter:{key}", value) for key, value in trace.parameters),
+                            *(pair for item in evidence for pair in item.arguments),
+                        ],
+                        expression_value=score,
+                        operator=None if measured is None else measured.operator,
+                        threshold=None if measured is None else measured.threshold,
+                        matched=nested.matched,
+                        source_path=event.source_path if event is not None else None,
+                        score_summary=summary,
+                        input_span=evidence[-1].input_span if evidence else None,
+                        refusals=[refusal for item in evidence for refusal in item.refusals],
+                        judge_reasons=judge_reasons,
+                        omitted_judge_reasons=omitted_judge_reasons,
+                        call_count=call_count,
+                    ),
+                )
             if name == "model_expression":
                 trace = ModelExpressionTrace() if explain else None
                 value = truth(
@@ -938,16 +1176,22 @@ class DSLScanner:
                 )
 
     def _rule_grounds_external(self, rule_name: str) -> bool:
-        """Return whether a compiled rule invokes an external detector."""
+        """Return whether executable work may invoke an external service."""
 
         cached = self._external_rule_cache.get(rule_name)
         if cached is not None:
             return cached
-        artifact = self.compiled_rules.get(rule_name)
+        artifact = self.compiled_rules[rule_name]
         specs = getattr(artifact, "atom_specs", {}) or {}
+        # A retained tool-quantifier atom executes its body outside the root DFA. Follow
+        # derived parts recursively so nested body atoms participate in timeout selection.
+        retained = reads_all(artifact.dfa, artifact_parts(artifact))
         collect_plan = getattr(artifact, "collect_plan", None)
         result = any(
-            getattr(spec, "predicate", "") == "external" for spec in specs.values()
+            atom_id in retained
+            and getattr(spec, "predicate", "") == "external"
+            and getattr(spec, "cost", Cost.PURE).requires_external_service
+            for atom_id, spec in specs.items()
         ) or bool(collect_plan is not None and getattr(collect_plan, "has_external_work", False))
         self._external_rule_cache[rule_name] = result
         return result
@@ -1120,6 +1364,14 @@ class DSLScanner:
                 model_usage=model_usage.snapshot(),
             )
 
+        def preparation_timeout_result(error: QuarryTimeoutError) -> ScanResult:
+            partial = timeout_result()
+            partial.error = f"Input preparation timed out: {error}"
+            partial.error_category = ScanFailureCategory.TIMEOUT
+            if self.limits.fail_on_timeout:
+                raise error.with_scan_result(partial)
+            return partial
+
         selected_names = rules_subset if rules_subset is not None else set(self.compiled_rules)
         parameter_schema = tuple(
             spec
@@ -1137,6 +1389,7 @@ class DSLScanner:
                 validation_error=message,
             )
         bound_parameters = parameters or {}
+        total_size_preflight = None
         legacy_chat = not self.input_registry.declarations and not self.input_adapters
         total_size_preflight = None
         if legacy_chat:
@@ -1151,6 +1404,8 @@ class DSLScanner:
                     parse_arguments=False,
                     max_nesting_depth=self.limits.max_nesting_depth,
                 )
+            except QuarryTimeoutError as exc:
+                return preparation_timeout_result(exc)
             except ConversationValidationError as exc:
                 message = str(exc)
                 return ScanResult(
@@ -1308,19 +1563,7 @@ class DSLScanner:
                 chat = {"messages": []}
                 total_size_preflight = None
         except QuarryTimeoutError as exc:
-            if self.limits.fail_on_timeout:
-                partial = timeout_result()
-                partial.error = f"Input preparation timed out: {exc}"
-                partial.error_category = ScanFailureCategory.TIMEOUT
-                exc.with_scan_result(partial)
-                raise
-            return ScanResult(
-                file_path=file_path,
-                rule_matches=[],
-                scan_time=elapsed_seconds(start_time),
-                error=f"Input preparation timed out: {exc}",
-                error_category=ScanFailureCategory.TIMEOUT,
-            )
+            return preparation_timeout_result(exc)
         except ConversationValidationError as exc:
             message = str(exc)
             return ScanResult(
@@ -1342,6 +1585,8 @@ class DSLScanner:
                 parameter_specs={spec.name: spec for spec in parameter_schema},
                 _total_size_preflight=total_size_preflight,
             )
+        except QuarryTimeoutError as exc:
+            return preparation_timeout_result(exc)
         except ConversationValidationError as exc:
             message = str(exc)
             return ScanResult(
@@ -1363,43 +1608,8 @@ class DSLScanner:
                 evaluation_errors={"conversation_preparation": diagnostic},
             )
 
-        if legacy_chat or chat_read:
-            try:
-                validate_conversation_arguments(context.conversation.messages)
-            except QuarryTimeoutError as exc:
-                if self.limits.fail_on_timeout:
-                    partial = timeout_result()
-                    partial.error = f"Tool argument validation timed out: {exc}"
-                    partial.error_category = ScanFailureCategory.TIMEOUT
-                    exc.with_scan_result(partial)
-                    raise
-                return ScanResult(
-                    file_path=file_path,
-                    rule_matches=[],
-                    scan_time=elapsed_seconds(start_time),
-                    error=f"Tool argument validation timed out: {exc}",
-                    error_category=ScanFailureCategory.TIMEOUT,
-                )
-            except ConversationValidationError as exc:
-                conversation_surfaces = chat_surfaces - {"tools"}
-                if legacy_chat or every_rule_reads(conversation_surfaces):
-                    message = str(exc)
-                    return ScanResult(
-                        file_path=file_path,
-                        rule_matches=[],
-                        scan_time=elapsed_seconds(start_time),
-                        error=f"Conversation validation error: {message}",
-                        validation_error=message,
-                    )
-                # Malformed chat cannot become a match, including for a name-only
-                # reader. Independent inputs and static tools keep their own state.
-                part_faults.update(dict.fromkeys(conversation_surfaces, exc))
-                context.conversation = Conversation(
-                    [],
-                    chat.get("tools"),
-                    tool_call_types=self.tool_call_types,
-                    max_nesting_depth=self.limits.max_nesting_depth,
-                )
+        # Argument JSON is decoded by a rule that reads named arguments. Raw wire types
+        # and request-size limits have already been checked above.
 
         try:
             wanted = {section: value for section, value in raw_sections.items() if section in read}
@@ -1408,6 +1618,19 @@ class DSLScanner:
                 self.limits,
                 {section: reason for section, reason in input_faults.items() if section in read},
             )
+            max_timeline_items = self.limits.max_timeline_items
+            timeline_item_count = len(context.timeline) + sum(
+                len(items) for items in prepared.lists.values()
+            )
+            if (
+                self.limits.enforce_limits
+                and max_timeline_items > 0
+                and timeline_item_count > max_timeline_items
+            ):
+                raise ConversationValidationError(
+                    f"scan produces {timeline_item_count} timeline items; limit is "
+                    f"{max_timeline_items}"
+                )
             missing_event_surfaces = {
                 section
                 for section in self.input_registry.event_surfaces
@@ -1451,19 +1674,7 @@ class DSLScanner:
                 validation_error=message,
             )
         except QuarryTimeoutError as exc:
-            if self.limits.fail_on_timeout:
-                partial = timeout_result()
-                partial.error = f"Input preparation timed out: {exc}"
-                partial.error_category = ScanFailureCategory.TIMEOUT
-                exc.with_scan_result(partial)
-                raise
-            return ScanResult(
-                file_path=file_path,
-                rule_matches=[],
-                scan_time=elapsed_seconds(start_time),
-                error=f"Input preparation timed out: {exc}",
-                error_category=ScanFailureCategory.TIMEOUT,
-            )
+            return preparation_timeout_result(exc)
         except Exception as exc:
             diagnostic = type(exc).__name__
             return ScanResult(
@@ -1571,6 +1782,7 @@ class DSLScanner:
                     regex_backend = RE2_REGEX
                     detector = self._make_async_detector(
                         rule_ctx,
+                        artifact=artifact,
                         explain=bool(enable_explain) or reports_path,
                         regex_backend=regex_backend,
                     )

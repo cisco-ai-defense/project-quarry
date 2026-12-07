@@ -54,6 +54,7 @@ from quarry.engine.contracts import (
 )
 from quarry.engine.decision import Parts, boot_diagram_is_decided, reads
 from quarry.engine.desugar import (
+    COMPOSED_CHECK,
     ORDERS_INPUT_ITEMS,
     Desugarer,
     FlowProbe,
@@ -68,6 +69,7 @@ from quarry.engine.desugar import (
 from quarry.engine.diagnostics import Diagnostics, ErrorCategory, SourceRef, UnsupportedConstruct
 from quarry.engine.extension_surfaces import EVENT_SURFACES
 from quarry.engine.symbolic_dfa import DFA, PAST_PREFIX, PastDef, compile_dfa
+from quarry.types.adapter_transforms import TransformConfig
 from quarry.types.dsl import (
     AllComprehension,
     AnyComprehension,
@@ -106,7 +108,13 @@ class _Tables:
 
     def contains_model_call(self, node) -> bool:
         """Return whether the node contains a model call."""
-        return self._k._Compiler._contains_model_call(node)
+        return self._f._contains_model_call(node)
+
+    def reads_spans(self, node) -> bool:
+        return self._k._Compiler._reads_spans(node)
+
+    def lists_spans(self, node, scope=None) -> bool:
+        return self._f.lists_spans(node, scope)
 
     def model_calls(self, node):
         """Return the model calls in the node."""
@@ -202,7 +210,9 @@ class _Tables:
                     current,
                     (AnyComprehension, AllComprehension, FilterComprehension, MapComprehension),
                 )
-                and current.variable == var
+                # A called rule owns every name in its body; only its selected input
+                # reads caller aliases. Ordinary comprehensions bind their one variable.
+                and (current.variable == var or current.variable.startswith(COMPOSED_CHECK))
             )
             for field_name in condition_child_fields(current):
                 if rebinds and field_name != "collection":
@@ -313,6 +323,8 @@ class _Tables:
         if len(fc.args) != 1 or not isinstance(fc.args[0], FilterComprehension):
             return None
         comp = fc.args[0]
+        if self.lists_spans(comp.collection):
+            return None
         if (
             isinstance(comp.collection, FunctionCall)
             and comp.collection.name == k._chunk_source_func()
@@ -539,6 +551,10 @@ class _Lowerer:
                     return self._f.compile_closed(node)
             case C.Same(of_var=of_var):
                 raise NeedsBinding(of_var)
+            case C.Join(bound_var=bound_var):
+                # Flow preflight sees the semantic join before an execution strategy
+                # binds its elements. Its per-event probe cannot decide that join.
+                raise NeedsBinding(bound_var)
             case C.AtCandidate(var):
                 self._require_current(var, at)
                 assert self.bound is not None
@@ -614,7 +630,10 @@ class _Lowerer:
         if isinstance(node, FunctionCall) and node.name in ("called_tool", "called_tools"):
             return self._f._mint_atom("tool_calls", "name", "equals", (self._f._lit(node.args[0]),))
         name = f.name or source_name(var)
-        return self._f.compile_step(node, surface, Scope().bind(name, surface))
+        scope = Scope().bind(name, surface)
+        if isinstance(node, AnyComprehension) and node.variable.startswith(COMPOSED_CHECK):
+            return self._f.compile_composed_check(node, scope, surface)
+        return self._f.compile_step(node, surface, scope)
 
     def pinned_join(self, side: _JoinSide, surface: str) -> T.Formula:
         """A join to the candidate element, parameterized by the candidate's field:
@@ -1328,6 +1347,7 @@ def compile_core(
     max_work: int | None = DEFAULT_MAX_WORK,
     decompose: bool = True,
     response_schemas: Mapping[str, str] | None = None,
+    transforms: Mapping[str, TransformConfig] | None = None,
 ):
     """Compile a parsed rule through the core calculus into a :class:`CompileResult`.
 
@@ -1343,17 +1363,17 @@ def compile_core(
     A rule that fails that way at a construction limit is compiled whole, with a fresh
     budget, before any candidate retry, so a compile does at most three times ``max_work``."""
     result, limited, candidates = _compile(
-        rule, WorkBudget(max_work), None, decompose, response_schemas
+        rule, WorkBudget(max_work), None, decompose, response_schemas, transforms
     )
     if limited and decompose:
         result, limited, candidates = _compile(
-            rule, WorkBudget(max_work), None, False, response_schemas
+            rule, WorkBudget(max_work), None, False, response_schemas, transforms
         )
     if not limited:
         return result
     retries = WorkBudget(max_work)
     for var in candidates:
-        retry, _, _ = _compile(rule, retries, var, False, response_schemas)
+        retry, _, _ = _compile(rule, retries, var, False, response_schemas, transforms)
         if retry.ok:
             return retry
     return result
@@ -1365,6 +1385,7 @@ def _compile(
     bind: str | None,
     decompose: bool,
     response_schemas: Mapping[str, str] | None,
+    transforms: Mapping[str, TransformConfig] | None,
 ):
     """:func:`_attempt` spending ``budget``, with a rule nested deeper than the recursive
     walkers allow failing to load with a named reason. It is not a construction limit: a retry
@@ -1373,7 +1394,7 @@ def _compile(
 
     try:
         with spending(budget):
-            return _attempt(rule, bind, decompose, response_schemas)
+            return _attempt(rule, bind, decompose, response_schemas, transforms)
     except RecursionError:
         name = str(getattr(rule, "name", "") or "")
         diagnostics = Diagnostics()
@@ -1462,7 +1483,13 @@ def _flow_requirements(
     return tuple(requirements)
 
 
-def _attempt(rule, bind: str | None, decompose: bool, response_schemas: Mapping[str, str] | None):
+def _attempt(
+    rule,
+    bind: str | None,
+    decompose: bool,
+    response_schemas: Mapping[str, str] | None,
+    transforms: Mapping[str, TransformConfig] | None,
+):
     """One compilation, with ``bind`` decided per candidate when given. Returns the result,
     whether it failed at a construction limit, and the elements a retry may decide per
     candidate (none once an element or a value is bound).
@@ -1471,7 +1498,7 @@ def _attempt(rule, bind: str | None, decompose: bool, response_schemas: Mapping[
     decided per run, which binds across the whole root."""
     from quarry.engine.compiler import CompileResult, _Compiler, reject_unguarded_refusal_reads
 
-    c = _Compiler(rule, response_schemas)
+    c = _Compiler(rule, response_schemas, transforms)
     source = SourceRef(rule_name=c.rule_name)
     condition = getattr(rule, "condition", None)
     if condition is None:
@@ -1534,7 +1561,7 @@ def _attempt(rule, bind: str | None, decompose: bool, response_schemas: Mapping[
                     "cannot be combined with a value capture or a join"
                 ) from None
             split_root = False
-            c = _Compiler(rule, response_schemas)
+            c = _Compiler(rule, response_schemas, transforms)
             if collect_plan is not None:
                 collect_plan = c.compile_collect(rule.collect)
             lowerer = _Lowerer(c, mixed_clock_possible=mixed_clock_possible)
@@ -1678,6 +1705,7 @@ def _attempt(rule, bind: str | None, decompose: bool, response_schemas: Mapping[
         collect_plan=collect_plan,
         tool_quantifiers=c.tool_quantifiers,
         closed_conditions=closed_conditions,
+        split_checks=c.split_checks,
         full_trace_proof=full_trace_proof,
         decision_tree=decision_tree,
     )

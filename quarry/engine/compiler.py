@@ -42,6 +42,7 @@ from typing import Literal as TypeLiteral
 
 from quarry.engine import temporal as T
 from quarry.engine.atoms import (
+    MAX_MODEL_EXPRESSION_FANOUT,
     POSITION_FIELD_SEP,
     POSITION_GROUP_SEP,
     AtomDomain,
@@ -50,10 +51,14 @@ from quarry.engine.atoms import (
     ModelExpression,
     StringSemantics,
     make_atom,
+    validate_constructed_message_graph,
+    validate_model_expression,
+    validate_transform_expression_graph,
 )
 from quarry.engine.budget import DEFAULT_MAX_WORK, charge
 from quarry.engine.collect import CollectPlan
 from quarry.engine.contracts import CompiledRuleArtifact, ToolQuantifierPlan
+from quarry.engine.desugar import COMPOSED_CHECK
 from quarry.engine.diagnostics import (
     Diagnostics,
     ErrorCategory,
@@ -73,6 +78,13 @@ from quarry.language.runtime import (
     surface_names,
 )
 from quarry.rule_versioning import check_rule_compatibility
+from quarry.types.adapter_transforms import (
+    LocalTransformConfig,
+    ModelTransformConfig,
+    TransformConfig,
+    adapter_transform_reference,
+    adapter_transform_reference_parts,
+)
 
 # Adapter/compiler tier: importing the rule AST is allowed and expected here.
 from quarry.types.dsl import (
@@ -80,6 +92,7 @@ from quarry.types.dsl import (
     AnyComprehension,
     Assignment,
     BinaryOp,
+    ConditionalValue,
     ConditionNode,
     ContainsAnyOp,
     FieldAccess,
@@ -102,7 +115,9 @@ from quarry.types.dsl.operators.string import (
     StringPosition,
     StringSetQuantifier,
 )
+from quarry.types.dsl.render import render_condition
 from quarry.types.response_schema import response_schema_types
+from quarry.types.transforms import MAX_TRANSFORM_CHAIN, ContentTransform
 
 _T = TypeVar("_T")
 
@@ -207,6 +222,15 @@ _COMPARISONS = {"=", "!=", ">", "<", ">=", "<="}
 _CONTENT_OPS = {"contains", "in", "~", "matches"}
 
 _MODEL_FIELD_TYPES: dict[str, dict[str, str]] = {
+    "Messages": {
+        "system_messages": "Messages",
+        "developer_messages": "Messages",
+        "user_messages": "Messages",
+        "assistant_messages": "Messages",
+        "tool_responses": "Messages",
+        "tool_calls": "ToolCall[]",
+        "system_prompt": "string",
+    },
     "AssistantMessage": {
         "role": "string",
         "content": "string",
@@ -231,6 +255,7 @@ _MODEL_FIELD_TYPES: dict[str, dict[str, str]] = {
         "tool_calls": "ToolCall[]",
     },
     "Score": {"value": "float"},
+    "Tool": {"type": "string", "name": "string", "description": "string", "parameters": "object"},
     "Span": {
         "message_index": "int",
         "start": "int",
@@ -247,6 +272,7 @@ _SURFACE_ELEMENT_TYPES: dict[str, str] = {
     "developer_messages": "Message",
     "user_messages": "Message",
     "assistant_messages": "AssistantMessage",
+    "tool_responses": "Message",
     "tool_calls": "ToolCall",
 }
 
@@ -258,6 +284,7 @@ _MODEL_TEXT_FIELDS: dict[str, dict[str, str]] = {"ToolCall": {"arguments": "raw_
 _MAP_ITEM_SURFACE = "map_items"
 # The types of a map comprehension item field that a text test reads as a rule step reads it.
 _STEP_TEXT_TYPES = frozenset({"object", "object[]", "string", "string?"})
+_MESSAGE_VALUE_TYPES = frozenset({"Messages", "Message", "AssistantMessage"})
 
 # `join()` makes the text of a model input from a map comprehension. The compiler rejects every
 # other use of `join()` and of a map comprehension with one of these messages.
@@ -265,7 +292,8 @@ _JOIN_FORM = (
     "join() is supported only as message() or add_message() content in a model input, e.g. "
     'message("user", join([c.name for c in messages[-1].tool_calls], "\\n"))'
 )
-_MAP_COMPREHENSION_FORM = "a map comprehension is supported only as the first argument of join()"
+_MAP_COMPREHENSION_FORM = "a map comprehension outside join() must produce message values"
+_SPAN_FUNCTIONS = frozenset({"_string_spans", "_extract_windows", "outermost", "union"})
 _LEGACY_COMPUTED_CONTENT = (
     "message() content computed with join() is supported only in a version 2 model expression, "
     'such as model("alias").score(...) or model("alias").complete(...), with config_version: 2'
@@ -377,14 +405,36 @@ class CompileResult:
         return self.artifact is not None and not self.diagnostics.has_errors
 
 
+@dataclass(frozen=True)
+class _ComposedCheck:
+    """The called rule's condition, evaluated over one messages value."""
+
+    name: str
+    condition: ConditionNode
+    strings: Mapping[str, object]
+    parameters: tuple
+    collect: None = None
+
+
 class _Compiler:
-    def __init__(self, rule, response_schemas: Mapping[str, str] | None = None):
+    @staticmethod
+    def _written(node: ConditionNode) -> str:
+        return render_condition(node)
+
+    def __init__(
+        self,
+        rule,
+        response_schemas: Mapping[str, str] | None = None,
+        transforms: Mapping[str, TransformConfig] | None = None,
+    ):
         self.rule = rule
         self.rule_name = getattr(rule, "name", "")
+        self._response_schemas = response_schemas
         # An alias with a response schema completes to a message whose `.json` the schema
         # types, so a rule reading a field the schema lacks fails at load.
         self._field_types = dict(_MODEL_FIELD_TYPES)
         self._completion_types: dict[str, str] = {}
+        self._transforms = dict(transforms or {})
         for alias, schema_text in (response_schemas or {}).items():
             root, objects = response_schema_types(alias, schema_text)
             completion = f"completion of model {alias!r}"
@@ -428,6 +478,7 @@ class _Compiler:
         self.temporal = False
         self.has_static = False
         self.tool_quantifiers: dict[str, ToolQuantifierPlan] = {}
+        self.split_checks: dict[str, CompiledRuleArtifact] = {}
         self.notes: list[str] = []
         # Active surface window for a sliced comprehension (``any m in messages[-4:] …``):
         # (surface, start, stop). While set, EVENT atoms minted on ``surface`` are restricted
@@ -646,7 +697,9 @@ class _Compiler:
         ``ChunkQuant`` leaves): a chunked-scoring comprehension or count, a model check, a
         system-prompt test, a collection-count macro or a top-level function."""
         scope = Scope()
-        if not self._contains_model_call(node):
+        if isinstance(node, AnyComprehension) and node.variable.startswith(COMPOSED_CHECK):
+            return self.compile_composed_check(node, scope)
+        if not (self._contains_model_call(node) or self._reads_spans(node)):
             self._reject_model_text_forms(node)
         if isinstance(node, BinaryOp) and node.operator in _COMPARISONS | _CONTENT_OPS:
             for operand in (node.left, node.right):
@@ -673,7 +726,11 @@ class _Compiler:
                 collection=split_call,
                 condition=node.condition,
             )
-        if isinstance(node, AnyComprehension) and isinstance(node.collection, ModelCall):
+        if (
+            isinstance(node, AnyComprehension)
+            and isinstance(node.collection, ModelCall)
+            and node.collection.operation == "split"
+        ):
             model_split = self._compile_model_split(node, scope)
             if model_split is not None:
                 return model_split
@@ -693,7 +750,11 @@ class _Compiler:
             complete = self._complete_comparison(node)
             if complete is not None:
                 return complete
-        if self._contains_model_call(node):
+        if (
+            self._contains_model_call(node)
+            or self._reads_spans(node)
+            or self._contains_conditional_value(node)
+        ):
             return self._model_predicate_atom(node, scope)
         # `system_prompt contains/~ X` — a zero-width static content check on the
         # system prompt. Bare static atom (holds at boot, false on real events).
@@ -1408,9 +1469,15 @@ class _Compiler:
         return T.Atom(self._intern_atom(spec).atom_id)
 
     def compile_step(self, node, surface: str, scope: Scope) -> T.Formula:
+        if isinstance(node, (AnyComprehension, AllComprehension)) and self.lists_spans(
+            node.collection, scope
+        ):
+            return self._model_predicate_atom(node, scope, surface, event_bound=True)
         self._reject_foreign_reads(node, scope)
-        if not self._contains_model_call(node):
+        if not (self._contains_model_call(node) or self._reads_spans(node)):
             self._reject_model_text_forms(node)
+        if isinstance(node, ConditionalValue):
+            return self._model_predicate_atom(node, scope, surface, event_bound=True)
         if isinstance(node, BinaryOp):
             op = node.operator
             if op == "matches" and isinstance(node.right, PatternMatch):
@@ -1419,7 +1486,11 @@ class _Compiler:
                 left = self.compile_step(node.left, surface, scope)
                 right = self.compile_step(node.right, surface, scope)
                 return T.And(left, right) if op == "and" else T.Or(left, right)
-            if self._contains_model_call(node):
+            if (
+                self._contains_model_call(node)
+                or self._reads_spans(node)
+                or self._contains_conditional_value(node)
+            ):
                 return self._model_predicate_atom(node, scope, surface, event_bound=True)
             if op == "contains":
                 if self._is_capture_ref(node.right):
@@ -1583,9 +1654,8 @@ class _Compiler:
                 raise UnsupportedConstruct(_JOIN_FORM)
             pending.extend(iter_condition_children(current))
 
-    @staticmethod
-    def _contains_model_call(node) -> bool:
-        """Return whether ``node`` contains a typed model operation.
+    def _contains_model_call(self, node, *, service_only: bool = False) -> bool:
+        """Find typed expression forms, or only service calls for local-purity checks.
 
         A refusal guard counts as one: it must read a model call, so lowering it as a model
         expression reports a misplaced argument instead of an unsupported condition.
@@ -1593,9 +1663,53 @@ class _Compiler:
 
         return any(
             isinstance(current, ModelCall)
-            or (isinstance(current, FunctionCall) and current.name in _REFUSAL_GUARDS)
+            or (
+                isinstance(current, FunctionCall)
+                and (
+                    current.name in _REFUSAL_GUARDS
+                    or (
+                        current.name == "_transform"
+                        and len(current.args) == 2
+                        and isinstance(current.args[1], Literal)
+                        and isinstance(current.args[1].value, str)
+                        and (
+                            not service_only
+                            or type(self._transforms.get(current.args[1].value))
+                            is ModelTransformConfig
+                        )
+                    )
+                )
+            )
             for current in walk_condition_nodes(node)
         )
+
+    @staticmethod
+    def _contains_conditional_value(node) -> bool:
+        """Return whether ``node`` chooses a typed value with ``if ... else``."""
+
+        return any(isinstance(current, ConditionalValue) for current in walk_condition_nodes(node))
+
+    @staticmethod
+    def _reads_spans(node) -> bool:
+        """A span operation is evaluated as an expression, including in a rule step."""
+
+        return any(
+            isinstance(current, FunctionCall)
+            and current.name in _SPAN_FUNCTIONS | {"extract"}
+            or isinstance(current, ModelCall)
+            and current.operation == "spans"
+            for current in walk_condition_nodes(node)
+        )
+
+    @staticmethod
+    def lists_spans(node, scope: Scope | None = None) -> bool:
+        """Whether a collection contains spans rather than conversation events."""
+
+        if isinstance(node, ModelCall):
+            return node.operation == "spans"
+        if isinstance(node, FunctionCall):
+            return node.name in {"_string_spans", "outermost", "union"}
+        return isinstance(node, FilterComprehension) and _Compiler.lists_spans(node.collection)
 
     @staticmethod
     def _model_calls(node) -> tuple[ModelCall, ...]:
@@ -1620,10 +1734,17 @@ class _Compiler:
                 and scope.resolve_element(current.name) is not None
             ):
                 dependencies.add(current.name)
-            body = hidden | {current.variable} if isinstance(current, MapComprehension) else hidden
+            body = (
+                hidden | {current.variable}
+                if isinstance(current, MapComprehension | FilterComprehension)
+                else hidden
+            )
             for child in iter_condition_children(current):
-                # The collection of a map comprehension is outside the scope of its variable.
-                outside = isinstance(current, MapComprehension) and child is current.collection
+                # A comprehension's collection is outside the scope of its variable.
+                outside = (
+                    isinstance(current, MapComprehension | FilterComprehension)
+                    and child is current.collection
+                )
                 pending.append((child, hidden if outside else body))
         return dependencies
 
@@ -1762,9 +1883,10 @@ class _Compiler:
         *,
         event_bound: bool = False,
     ) -> T.Formula:
-        """Lower one closed model-derived boolean expression to an external atom."""
+        """Lower one typed Boolean value expression to an external atom."""
 
-        if any(call.operation == "split" for call in self._model_calls(node)):
+        model_calls = self._model_calls(node)
+        if any(call.operation == "split" for call in model_calls):
             raise UnsupportedConstruct(
                 "model().split() is supported only as an any-comprehension collection"
             )
@@ -1773,7 +1895,12 @@ class _Compiler:
             raise UnsupportedConstruct("a model expression must produce a boolean rule condition")
         if surface == "messages" and not event_bound:
             self.has_static = True
-        return self._mint_model_expression(expression, surface, event_bound=event_bound)
+        return self._mint_model_expression(
+            expression,
+            surface,
+            event_bound=event_bound,
+            cost=Cost.LLM if self._contains_model_call(node, service_only=True) else Cost.PURE,
+        )
 
     def _mint_model_expression(
         self,
@@ -1781,22 +1908,100 @@ class _Compiler:
         surface: str,
         *,
         event_bound: bool = False,
+        cost: Cost = Cost.LLM,
     ) -> T.Formula:
         """Intern an engine-native model predicate without overloading legacy atom fields."""
 
+        try:
+            validate_model_expression(expression)
+            validate_constructed_message_graph(expression)
+            validate_transform_expression_graph(
+                expression,
+                maximum=MAX_TRANSFORM_CHAIN,
+                validate_plan=ContentTransform.from_canonical_json,
+                validate_reference=adapter_transform_reference_parts,
+            )
+        except (TypeError, ValueError) as exc:
+            raise UnsupportedConstruct(str(exc)) from exc
         domain = AtomDomain.EVENT if event_bound else AtomDomain.STATIC
         spec = make_atom(
             domain=domain,
             selector=surface,
             value_expr_key="model_expression",
             predicate="external",
-            cost=Cost.LLM,
+            cost=cost,
             detector="model_expression",
             model_expression=expression,
             evidence_policy="model",
         )
         spec = self._intern_atom(spec)
         self.notes.append("model expression")
+        return T.Atom(spec.atom_id)
+
+    def compile_composed_check(
+        self, node: AnyComprehension, scope: Scope, surface: str | None = None
+    ) -> T.Formula:
+        """Compile a called rule once and test it over the selected messages."""
+
+        from quarry.engine.lower import compile_core
+        from quarry.types.dsl.render import render_condition
+
+        expression, value_type = self._lower_model_expression(node.collection, scope)
+        if value_type in {"Message", "AssistantMessage"}:
+            expression = ModelExpression("as_messages", None, (expression,))
+            value_type = "Messages"
+        if value_type != "Messages":
+            raise UnsupportedConstruct(
+                f"`{render_condition(node.collection)}` is {value_type}, which a rule cannot "
+                "read as its conversation. Write messages, such as a filter of `messages`"
+            )
+        references = {
+            child.name
+            for child in walk_condition_nodes(node.condition)
+            if isinstance(child, ParameterRef)
+        }
+        parameters = tuple(spec for name, spec in self.parameters.items() if name in references)
+        nested = compile_core(
+            _ComposedCheck(
+                self.rule_name,
+                node.condition,
+                self.strings,
+                parameters,
+            ),
+            response_schemas=self._response_schemas,
+        )
+        if not nested.ok:
+            raise UnsupportedConstruct(
+                "; ".join(item.message for item in nested.diagnostics.errors)
+                or "the called rule did not compile"
+            )
+        check = nested.artifact
+        assert check is not None
+        self.used_parameters.update(spec.name for spec in check.parameter_schema)
+        cost = max(
+            (spec.cost for spec in check.atom_specs.values()),
+            key=lambda item: item.rank,
+            default=Cost.PURE,
+        )
+        if expression.kind in {"model_call", "transform"}:
+            cost = Cost.LLM
+        spec = self._intern_atom(
+            make_atom(
+                domain=AtomDomain.STATIC if surface is None else AtomDomain.EVENT,
+                selector="messages" if surface is None else surface,
+                value_expr_key="split",
+                predicate="external",
+                patterns=(node.variable, check.dfa_hash),
+                cost=cost,
+                detector="split",
+                detector_arg="any",
+                model_expression=expression,
+                evidence_policy="model",
+            )
+        )
+        self.split_checks[spec.atom_id] = check
+        self.has_static = self.has_static or surface is None
+        self.notes.append("split check")
         return T.Atom(spec.atom_id)
 
     def _lower_refusal_guard(self, node: FunctionCall, scope: Scope) -> tuple[ModelExpression, str]:
@@ -1825,6 +2030,27 @@ class _Compiler:
             ModelExpression("if_refused", None, (guarded, fallback)),
             _fallback_type(guarded_type, fallback_type),
         )
+
+    @dsl_compiler_form(
+        name="messages.transform",
+        return_type="model_input",
+        syntax='messages.transform("name")',
+        implicit_receiver_count=1,
+    )
+    def _bind_content_transform(
+        self,
+        name: Annotated[object, DSLParameter(accepted_types=("string",), literal_only=True)],
+    ) -> object:
+        """Apply one configured transform to message content.
+
+        The result keeps message roles, tool links, and source provenance. Transforms may be
+        chained, filtered, sliced, composed, or passed directly to a model operation.
+        Local adapters run without model-call charges; model-backed adapters use their
+        configured alias's call budget. Media-derived text keeps part-only source context.
+        A local whole-message adapter may instead rewrite fields while preserving text.
+        """
+
+        return name
 
     def _lower_model_expression(
         self,
@@ -1888,6 +2114,7 @@ class _Compiler:
                 "developer_messages",
                 "user_messages",
                 "assistant_messages",
+                "tool_responses",
             }:
                 return ModelExpression("message_view", node.name), "Messages"
             if node.name == "tools":
@@ -1910,6 +2137,40 @@ class _Compiler:
             return ModelExpression("field", ".".join(fields), (base,)), result_type
 
         if isinstance(node, FunctionCall):
+            if node.name == "_transform":
+                if len(node.args) != 2:
+                    raise UnsupportedConstruct("messages.transform() takes one literal name")
+                messages, messages_type = self._lower_model_expression(node.args[0], scope)
+                messages, messages_type = _convert(messages, messages_type, {"Messages"})
+                if messages_type != "Messages":
+                    raise UnsupportedConstruct("messages.transform() receiver must be Messages")
+                name = self._lit(node.args[1])
+                if not isinstance(name, str) or not name:
+                    raise UnsupportedConstruct(
+                        "messages.transform() requires one non-empty literal name"
+                    )
+                transform = self._transforms.get(name)
+                if transform is None:
+                    raise UnsupportedConstruct(f"content transform {name!r} is not configured")
+                if type(transform) in {LocalTransformConfig, ModelTransformConfig}:
+                    return (
+                        ModelExpression(
+                            "model_transform"
+                            if type(transform) is ModelTransformConfig
+                            else "local_transform",
+                            adapter_transform_reference(name, transform),
+                            (messages,),
+                        ),
+                        "Messages",
+                    )
+                if type(transform) is not ContentTransform:
+                    raise UnsupportedConstruct(
+                        f"content transform {name!r} must use the immutable transform contract"
+                    )
+                return (
+                    ModelExpression("transform", transform.canonical_json(), (messages,)),
+                    "Messages",
+                )
             if node.name == "_input_message":
                 surface_node, role_node, *field_nodes = node.args
                 parts = []
@@ -1932,6 +2193,20 @@ class _Compiler:
                     ),
                     "Messages",
                 )
+            if node.name == "_string_spans":
+                return self._lower_string_spans(node, scope), "Span[]"
+            if node.name == "_extract_windows":
+                return self._lower_extract_windows(node, scope), "string"
+            if node.name == "len" and len(node.args) == 1 and self.lists_spans(node.args[0], scope):
+                spans = self._lower_span_list(node.args[0], scope)
+                return ModelExpression("span_count", None, (spans,)), "int"
+            if node.name == "outermost" and len(node.args) == 1:
+                spans = self._lower_span_list(node.args[0], scope)
+                return ModelExpression("outermost", None, (spans,)), "Span[]"
+            if node.name == "union" and len(node.args) == 2:
+                left = self._lower_span_list(node.args[0], scope)
+                right = self._lower_span_list(node.args[1], scope)
+                return ModelExpression("union", None, (left, right)), "Span[]"
             if node.name == "extract" and 2 <= len(node.args) <= 4:
                 messages, messages_type = self._lower_model_expression(node.args[0], scope)
                 span, span_type = self._lower_model_expression(node.args[1], scope)
@@ -1939,6 +2214,8 @@ class _Compiler:
                     raise UnsupportedConstruct("messages.extract() requires Messages and a span")
                 bounds = [ModelExpression("literal", 0), ModelExpression("literal", 0)]
                 for index, bound_node in enumerate(node.args[2:]):
+                    if isinstance(bound_node, Literal) and bound_node.value is None:
+                        continue
                     bound, bound_type = self._lower_model_expression(bound_node, scope)
                     if bound_type != "int":
                         raise UnsupportedConstruct(
@@ -2019,6 +2296,16 @@ class _Compiler:
                 raise UnsupportedConstruct(_JOIN_FORM)
             raise UnsupportedConstruct(f"function {node.name}() is not a model-expression input")
 
+        if isinstance(node, FilterComprehension) and self.lists_spans(node.collection, scope):
+            return self._lower_span_filter(node, scope), "Span[]"
+
+        if isinstance(node, (AnyComprehension, AllComprehension)) and self.lists_spans(
+            node.collection, scope
+        ):
+            return self._lower_span_quantifier(node, scope), "bool"
+        if isinstance(node, FilterComprehension):
+            return self._lower_message_selection(node, scope)
+
         if isinstance(node, ModelCall):
             if node.result_type.endswith("[]") and not allow_collection_source:
                 if node.operation == "spans":
@@ -2058,11 +2345,17 @@ class _Compiler:
                 result_type,
             )
 
+        if isinstance(node, ConditionalValue):
+            return self._lower_conditional_value(node, scope)
+
         if isinstance(node, UnaryOp) and node.operator == "not":
             operand, operand_type = self._lower_model_expression(node.operand, scope)
             if operand_type != "bool":
                 raise UnsupportedConstruct("not requires a boolean model expression")
             return ModelExpression("not", None, (operand,)), "bool"
+
+        if isinstance(node, BinaryOp) and node.operator == "inside":
+            return self._lower_inside(node, scope), "bool"
 
         if isinstance(node, BinaryOp):
             equality = self._lower_item_equality(node, scope)
@@ -2089,6 +2382,8 @@ class _Compiler:
                         f"{node.operator} requires boolean model expressions"
                     )
                 return ModelExpression(node.operator, None, (left, right)), "bool"
+            if node.operator == "+" and _MESSAGE_VALUE_TYPES & {left_type, right_type}:
+                return self._lower_message_concat(node, (left, left_type), (right, right_type))
             if node.operator in {"+", "-", "*"}:
                 if left_type not in {"int", "float"} or right_type not in {"int", "float"}:
                     raise UnsupportedConstruct("model arithmetic requires numeric operands")
@@ -2106,17 +2401,146 @@ class _Compiler:
             raise UnsupportedConstruct(f"operator {node.operator!r} is not supported for models")
 
         if isinstance(node, MapComprehension):
-            raise UnsupportedConstruct(_MAP_COMPREHENSION_FORM)
+            return self._lower_message_map(node, scope)
         raise UnsupportedConstruct(f"unsupported model expression {type(node).__name__}")
 
+    def _lower_message_map(
+        self, node: MapComprehension, scope: Scope
+    ) -> tuple[ModelExpression, str]:
+        """Map structured items to ordered message selections without per-item model calls."""
+
+        for part in (node.expression, node.condition):
+            if part is not None:
+                if self._contains_model_call(part, service_only=True):
+                    raise UnsupportedConstruct("a message map cannot call a model")
+                self._reject_provenance_selectors(part)
+        source, source_type = self._lower_model_expression(node.collection, scope)
+        source, source_type = _convert(source, source_type, {"Messages"})
+        item_type = {"Messages": "Message", "Tools": "Tool"}.get(source_type)
+        if item_type is None and source_type is not None and source_type.endswith("[]"):
+            candidate = source_type[:-2]
+            if candidate in self._field_types:
+                item_type = candidate
+        if item_type is None:
+            raise UnsupportedConstruct("a message map needs a collection of structured items")
+        item_scope = scope.bind(node.variable, _MAP_ITEM_SURFACE, item_type)
+        predicate = ModelExpression("literal", True)
+        if node.condition is not None:
+            predicate, predicate_type = self._lower_model_expression(node.condition, item_scope)
+            if predicate_type != "bool":
+                raise UnsupportedConstruct("a message map filter must be Boolean")
+        value, value_type = self._lower_model_expression(node.expression, item_scope)
+        value, value_type = _convert(value, value_type, {"Messages"})
+        if value_type != "Messages":
+            raise UnsupportedConstruct(_MAP_COMPREHENSION_FORM)
+        return ModelExpression("message_map", node.variable, (source, predicate, value)), "Messages"
+
+    def _lower_message_selection(
+        self, node: FilterComprehension, scope: Scope
+    ) -> tuple[ModelExpression, str]:
+        """Lower an identity filter over a typed message value."""
+
+        if (node.output_variable or node.variable) != node.variable:
+            raise UnsupportedConstruct(
+                "a message selection must keep its loop variable before `for`"
+            )
+        if self._contains_model_call(node.condition, service_only=True):
+            raise UnsupportedConstruct("a message selection predicate cannot call a model")
+        self._reject_provenance_selectors(node.condition)
+        source, source_type = self._lower_model_expression(node.collection, scope)
+        source, source_type = _convert(source, source_type, {"Messages"})
+        if source_type != "Messages":
+            raise UnsupportedConstruct("unsupported model expression FilterComprehension")
+        item_scope = scope.bind(node.variable, _MAP_ITEM_SURFACE, "Message")
+        predicate, predicate_type = self._lower_model_expression(node.condition, item_scope)
+        if predicate_type != "bool":
+            raise UnsupportedConstruct("a message selection predicate must be Boolean")
+        return ModelExpression("message_select", node.variable, (source, predicate)), "Messages"
+
+    def _lower_conditional_value(
+        self, node: ConditionalValue, scope: Scope
+    ) -> tuple[ModelExpression, str]:
+        """Lower a lazy conditional whose branches have one statically known type."""
+
+        if self._contains_model_call(node.predicate, service_only=True):
+            raise UnsupportedConstruct("a conditional value predicate cannot call a model")
+        self._reject_provenance_selectors(node.predicate)
+        predicate, predicate_type = self._lower_model_expression(node.predicate, scope)
+        if predicate_type != "bool":
+            raise UnsupportedConstruct("a conditional value predicate must be Boolean")
+
+        branches = [
+            self._lower_model_expression(branch, scope) for branch in (node.chosen, node.fallback)
+        ]
+        if any(branch_type in _MESSAGE_VALUE_TYPES for _, branch_type in branches):
+            branches = [
+                cast(tuple[ModelExpression, str], _convert(value, value_type, {"Messages"}))
+                for value, value_type in branches
+            ]
+        (chosen, chosen_type), (fallback, fallback_type) = branches
+        numeric = {"int", "float"}
+        if chosen_type in numeric and fallback_type in numeric:
+            result_type = "float" if "float" in {chosen_type, fallback_type} else "int"
+        elif chosen_type == fallback_type:
+            result_type = chosen_type
+        else:
+            raise UnsupportedConstruct(
+                "both branches of a conditional value must have compatible types "
+                f"(got {chosen_type} and {fallback_type})"
+            )
+        return ModelExpression("conditional", None, (predicate, chosen, fallback)), result_type
+
+    def _lower_message_concat(
+        self,
+        node: BinaryOp,
+        left: tuple[ModelExpression, str],
+        right: tuple[ModelExpression, str],
+    ) -> tuple[ModelExpression, str]:
+        """Lower ``+`` over typed message values in written order."""
+
+        operands: list[ModelExpression] = []
+        for _written, (value, value_type) in ((node.left, left), (node.right, right)):
+            value, value_type = _convert(value, value_type, {"Messages"})
+            if value_type != "Messages":
+                raise UnsupportedConstruct(
+                    "message combination requires message values on both sides of `+`; "
+                    f"one side has type {value_type}"
+                )
+            operands.extend(value.children if value.kind == "concat" else (value,))
+            if len(operands) > MAX_MODEL_EXPRESSION_FANOUT:
+                raise UnsupportedConstruct(
+                    f"message combination exceeds {MAX_MODEL_EXPRESSION_FANOUT} operands"
+                )
+        return ModelExpression("concat", None, tuple(operands)), "Messages"
+
+    @staticmethod
+    def _reject_provenance_selectors(predicate: ConditionNode) -> None:
+        """Keep local value predicates on the same public fields as ordinary rule checks."""
+
+        if any(
+            isinstance(node, FieldAccess) and "message_index" in node.fields
+            for node in walk_condition_nodes(predicate)
+        ):
+            raise UnsupportedConstruct(
+                "message_index is provenance metadata and cannot be used as a selector"
+            )
+
     def compile_collect(self, node) -> CollectPlan:
-        """Lower one identity filter comprehension to an AST-free collection plan."""
+        """Lower a list of located spans to an AST-free collection plan."""
 
         if not isinstance(node, FilterComprehension):
-            raise UnsupportedConstruct("collect: requires one filter comprehension")
+            source = self._lower_span_list(node, Scope())
+            return CollectPlan(
+                variable="span",
+                item_type="Span",
+                source=source,
+                local_predicate=ModelExpression("literal", True),
+                model_predicate=None,
+                has_external_work=self._contains_model_call(node),
+            )
 
-        if not isinstance(node.collection, ModelCall) or node.collection.operation != "spans":
-            raise UnsupportedConstruct("collect: source must be a direct model().spans() call")
+        if not self.lists_spans(node.collection):
+            raise UnsupportedConstruct("collect: source must be a list of spans")
 
         output_variable = node.output_variable or node.variable
         if output_variable != node.variable:
@@ -2126,18 +2550,12 @@ class _Compiler:
         if self._find_flow(node.condition) is not None:
             raise UnsupportedConstruct("temporal expressions are not supported in collect:")
 
-        source, source_type = self._lower_model_expression(
-            node.collection, Scope(), allow_collection_source=True
-        )
-        if not source_type.endswith("[]"):
-            raise UnsupportedConstruct("collect: source must produce a collection")
-
-        item_type = source_type[:-2]
-        item_scope = Scope().bind(node.variable, "collect_items", item_type)
+        source = self._lower_span_list(node.collection, Scope())
+        item_scope = Scope().bind(node.variable, "collect_items", "Span")
         local_terms: list[ModelExpression] = []
         model_terms: list[ModelExpression] = []
         for term in self._collect_conjuncts(node.condition):
-            has_model_call = self._contains_model_call(term)
+            has_model_call = self._contains_model_call(term, service_only=True)
             if has_model_call and any(
                 (isinstance(current, UnaryOp) and current.operator == "not")
                 or (isinstance(current, BinaryOp) and current.operator == "or")
@@ -2152,13 +2570,33 @@ class _Compiler:
                 raise UnsupportedConstruct("collect: filter must produce a boolean value")
             (model_terms if has_model_call else local_terms).append(predicate)
 
+        local_predicate = self._join_collect_predicates(local_terms)
+        model_predicate = self._join_collect_predicates(model_terms) if model_terms else None
+        try:
+            additional_roots = (
+                local_predicate,
+                *((model_predicate,) if model_predicate is not None else ()),
+            )
+            validate_constructed_message_graph(
+                source,
+                additional_roots=additional_roots,
+            )
+            validate_transform_expression_graph(
+                source,
+                maximum=MAX_TRANSFORM_CHAIN,
+                validate_plan=ContentTransform.from_canonical_json,
+                validate_reference=adapter_transform_reference_parts,
+                additional_roots=additional_roots,
+            )
+        except (TypeError, ValueError) as exc:
+            raise UnsupportedConstruct(str(exc)) from exc
         return CollectPlan(
             variable=node.variable,
-            item_type=item_type,
+            item_type="Span",
             source=source,
-            local_predicate=self._join_collect_predicates(local_terms),
-            model_predicate=(self._join_collect_predicates(model_terms) if model_terms else None),
-            has_external_work=self._contains_model_call(node),
+            local_predicate=local_predicate,
+            model_predicate=model_predicate,
+            has_external_work=self._contains_model_call(node, service_only=True),
         )
 
     @staticmethod
@@ -2251,6 +2689,192 @@ class _Compiler:
         if lowered_type not in _STEP_TEXT_TYPES:
             return lowered, lowered_type
         return ModelExpression("field_text", None, (lowered,)), "string"
+
+    def _input_text(self, node, scope: Scope) -> ModelExpression | None:
+        """Project one declared content field with its section and field provenance."""
+
+        if not isinstance(node, FieldAccess) or not isinstance(node.base, Identifier):
+            return None
+        root, fields = node.base.name, [str(field) for field in node.fields]
+        surface = scope.resolve_element(root)
+        if surface is not None and "." in surface and len(fields) == 1:
+            owner = ModelExpression("binding", root)
+            field_name = fields[0]
+        elif len(fields) == 1 and root in _STATIC_SURFACES:
+            surface = root
+            owner = ModelExpression("input_state", surface)
+            field_name = fields[0]
+        elif len(fields) == 2 and f"{root}.{fields[0]}" in _STATIC_SURFACES:
+            surface = f"{root}.{fields[0]}"
+            owner = ModelExpression("input_state", surface)
+            field_name = fields[1]
+        else:
+            return None
+        # The registry is populated for one scanner generation; importing here keeps the
+        # ordinary compiler usable without a configured input.
+        from quarry.engine.extension_surfaces import INPUT_TEXTS
+
+        content_fields = INPUT_TEXTS.get().get(surface, ())
+        if field_name not in content_fields:
+            raise UnsupportedConstruct(f"{self._written(node)} is not a declared content field")
+        value = ModelExpression("field", field_name, (owner,))
+        return ModelExpression(
+            "input_message",
+            surface,
+            (
+                ModelExpression("literal", "user"),
+                ModelExpression("literal", "\x1f".join(content_fields)),
+                value,
+            ),
+        )
+
+    def _lower_span_text(self, node, scope: Scope) -> ModelExpression:
+        """Text with a stable place in the scan, suitable for span extraction."""
+
+        input_text = self._input_text(node, scope)
+        if input_text is not None:
+            return input_text
+        if isinstance(node, FieldAccess):
+            base, base_type, fields = self._model_field_parts(node, scope)
+            if base_type in {
+                "Message",
+                "RoleMessage",
+                "AssistantMessage",
+                "ToolResponse",
+            } and fields in (
+                ["content"],
+                ["result"],
+            ):
+                return ModelExpression("span_text", fields[0], (base,))
+            if base_type == "ToolCall":
+                path = ".".join(fields)
+                if path == "raw_arguments" or path.startswith("arguments."):
+                    return ModelExpression("span_text", path, (base,))
+        value, value_type = self._lower_model_expression(node, scope)
+        if value_type == "Messages":
+            return value
+        if value_type in {"Message", "RoleMessage", "AssistantMessage", "ToolResponse"}:
+            return ModelExpression("as_messages", None, (value,))
+        if value_type in {"ToolCall", "ToolCall[]"}:
+            return ModelExpression("call_texts", None, (value,))
+        raise UnsupportedConstruct(
+            f"{self._written(node)} is not text of the conversation or a declared input field"
+        )
+
+    def _lower_string_spans(self, node: FunctionCall, scope: Scope) -> ModelExpression:
+        if len(node.args) != 2:
+            raise UnsupportedConstruct("$name.spans() takes one text argument")
+        receiver, text_node = node.args
+        if isinstance(receiver, StringSetQuantifier):
+            if receiver.quantifier != "any":
+                raise UnsupportedConstruct("only any of (...).spans(text) returns spans")
+            names = self._expand_set_names(receiver.patterns)
+        elif isinstance(receiver, Identifier) and receiver.name.startswith("$"):
+            names = self._expand_set_names([receiver.name])
+        else:
+            raise UnsupportedConstruct(".spans() requires a declared string")
+        patterns = tuple(self._lower_model_expression(Identifier(name), scope)[0] for name in names)
+        return ModelExpression(
+            "string_spans",
+            self._written(receiver),
+            (self._lower_span_text(text_node, scope), *patterns),
+        )
+
+    def _lower_span_list(self, node, scope: Scope) -> ModelExpression:
+        value, value_type = self._lower_model_expression(node, scope, allow_collection_source=True)
+        if value_type == "Span[]":
+            return value
+        if value_type in {
+            "Messages",
+            "Message",
+            "RoleMessage",
+            "AssistantMessage",
+            "ToolResponse",
+            "ToolCall",
+            "ToolCall[]",
+        }:
+            return ModelExpression("view_spans", None, (value,))
+        raise UnsupportedConstruct(f"{self._written(node)} is not a list of spans")
+
+    def _lower_span_filter(self, node: FilterComprehension, scope: Scope) -> ModelExpression:
+        if (node.output_variable or node.variable) != node.variable:
+            raise UnsupportedConstruct("a span filter must keep its own item")
+        if self._find_flow(node.condition) is not None:
+            raise UnsupportedConstruct("a span filter cannot test a temporal flow")
+        source = self._lower_span_list(node.collection, scope)
+        item_scope = scope.bind(node.variable, "collect_items", "Span")
+        local_terms: list[ModelExpression] = []
+        model_terms: list[ModelExpression] = []
+        for term in self._collect_conjuncts(node.condition):
+            predicate, result_type = self._lower_model_expression(term, item_scope)
+            if result_type != "bool":
+                raise UnsupportedConstruct("a span filter condition must be boolean")
+            (model_terms if self._contains_model_call(term) else local_terms).append(predicate)
+        model = (
+            self._join_collect_predicates(model_terms) if model_terms else ModelExpression("absent")
+        )
+        return ModelExpression(
+            "span_filter",
+            node.variable,
+            (source, self._join_collect_predicates(local_terms), model),
+        )
+
+    def _lower_span_quantifier(self, node, scope: Scope) -> ModelExpression:
+        source = self._lower_span_list(node.collection, scope)
+        item_scope = scope.bind(node.variable, "collect_items", "Span")
+        predicate, result_type = self._lower_model_expression(node.condition, item_scope)
+        if result_type != "bool":
+            raise UnsupportedConstruct("a span quantifier condition must be boolean")
+        kind = "span_any" if isinstance(node, AnyComprehension) else "span_all"
+        return ModelExpression(kind, node.variable, (source, predicate))
+
+    @staticmethod
+    def _span_sources(value: ModelExpression) -> Iterator[ModelExpression]:
+        if value.kind in {"span_filter", "outermost"}:
+            yield from _Compiler._span_sources(value.children[0])
+        elif value.kind == "union":
+            for child in value.children:
+                yield from _Compiler._span_sources(child)
+        else:
+            yield value
+
+    def _lower_extract_windows(self, node: FunctionCall, scope: Scope) -> ModelExpression:
+        if not 2 <= len(node.args) <= 5:
+            raise UnsupportedConstruct("text.extract() takes spans and up to three bounds")
+        receiver, spans_node, *bounds = node.args
+        text = self._lower_span_text(receiver, scope)
+        if text.kind not in {"span_text", "input_message"}:
+            raise UnsupportedConstruct("text.extract() needs one message or input content field")
+        spans = self._lower_span_list(spans_node, scope)
+        if any(
+            leaf.kind != "string_spans" or leaf.children[0] != text
+            for leaf in self._span_sources(spans)
+        ):
+            raise UnsupportedConstruct("text.extract() needs spans found in that same text")
+        lowered = [ModelExpression("literal", 0)] * 3
+        for index, bound_node in enumerate(bounds):
+            if isinstance(bound_node, Literal) and bound_node.value is None:
+                continue
+            bound, bound_type = self._lower_model_expression(bound_node, scope)
+            if bound_type != "int" or (
+                bound.kind == "literal" and isinstance(bound.value, int) and bound.value < 0
+            ):
+                raise UnsupportedConstruct("text.extract() bounds must be non-negative integers")
+            lowered[index] = bound
+        return ModelExpression("extract_windows", None, (text, spans, *lowered))
+
+    def _lower_inside(self, node: BinaryOp, scope: Scope) -> ModelExpression:
+        for current in walk_condition_nodes(node.right):
+            if isinstance(current, Identifier) and scope.resolve_element(current.name) is not None:
+                raise UnsupportedConstruct("spans after inside cannot read the current item")
+        spans = self._lower_span_list(node.right, scope)
+        span, span_type = self._lower_model_expression(node.left, scope)
+        if span_type in {"Message", "RoleMessage", "AssistantMessage", "ToolCall"}:
+            span = ModelExpression("place_of", None, (span,))
+            span_type = "Place"
+        if span_type not in {"Span", "Place"}:
+            raise UnsupportedConstruct("inside needs a span or conversation item on its left")
+        return ModelExpression("span_covered", None, (spans, span))
 
     def _model_field_type(self, base_type: str, fields: list[str]) -> str:
         """Return the public type reached through a structured model-result path."""
@@ -2458,18 +3082,43 @@ class _Compiler:
             ),
         ],
     ) -> tuple[object, ...]:
-        """Return original-conversation spans from the alias-configured span operation.
+        """Return spans from the alias-configured typed message input.
 
-        `messages` must be the root conversation or one of its views. Quarry reuses the raw
-        classifier response cached for the same model input. The adapter owns span decoding and
-        how the required `threshold` is applied.
+        Source-backed characters retain exact original ranges. Constructed characters are
+        explicitly unmapped. Quarry reuses the raw classifier response cached for the same model
+        input. The adapter owns span decoding and how the required `threshold` is applied.
         """
 
-        if not self._is_conversation_backed_messages(messages):
-            raise UnsupportedConstruct(
-                "model().spans() input must be a view of the original conversation"
-            )
         return messages, threshold
+
+    @dsl_compiler_form(
+        name="outermost",
+        return_type="collection<span>",
+        allowed_uses=(Use.CONDITION, Use.COMPREHENSION_SOURCE, Use.COMPREHENSION_BODY),
+        syntax="outermost(spans)",
+    )
+    def _bind_outermost(
+        self,
+        spans: Annotated[object, DSLParameter(accepted_types=("collection<span>",))],
+    ) -> tuple[object]:
+        """Keep spans that no other span in the list contains, in text order."""
+
+        return (spans,)
+
+    @dsl_compiler_form(
+        name="union",
+        return_type="collection<span>",
+        allowed_uses=(Use.CONDITION, Use.COMPREHENSION_SOURCE, Use.COMPREHENSION_BODY),
+        syntax="union(spans, spans)",
+    )
+    def _bind_union(
+        self,
+        first: Annotated[object, DSLParameter(accepted_types=("collection<span>",))],
+        second: Annotated[object, DSLParameter(accepted_types=("collection<span>",))],
+    ) -> tuple[object, object]:
+        """Combine two span lists in text order, keeping equal spans once."""
+
+        return first, second
 
     @staticmethod
     def _is_conversation_backed_messages(node) -> bool:
@@ -2483,9 +3132,12 @@ class _Compiler:
                 "user_messages",
                 "assistant_messages",
             }
-        return (
-            isinstance(node, FunctionCall)
-            and node.name in {"_slice", "_index"}
+        return isinstance(node, FunctionCall) and (
+            node.name in {"_slice", "_index"}
+            and bool(node.args)
+            and _Compiler._is_conversation_backed_messages(node.args[0])
+            or node.name == "_transform"
+            and bool(node.args)
             and _Compiler._is_conversation_backed_messages(node.args[0])
         )
 
@@ -3622,7 +4274,7 @@ class _Compiler:
         if not (isinstance(separator, Literal) and isinstance(separator.value, str)):
             raise UnsupportedConstruct("join() separator must be a string literal")
         for part in (values.expression, values.condition):
-            if part is not None and self._contains_model_call(part):
+            if part is not None and self._contains_model_call(part, service_only=True):
                 # One model input holds every value, so a value cannot need its own model call.
                 raise UnsupportedConstruct("a map comprehension cannot call a model")
         source, source_type = self._lower_model_expression(values.collection, scope)
@@ -3715,6 +4367,7 @@ class _Compiler:
         """Build a one-message model input from a role and literal or field-backed content.
 
         In a version 2 model expression, `content` can also be the text that `join()` gives.
+        Use `+` to place the constructed message before, after, or between source selections.
         """
 
         role = self._string_literal(role_node, "message() role")
@@ -4393,6 +5046,7 @@ def compile_rule(
     max_work: int | None = DEFAULT_MAX_WORK,
     decompose: bool = True,
     response_schemas: Mapping[str, str] | None = None,
+    transforms: Mapping[str, TransformConfig] | None = None,
 ) -> CompileResult:
     """Compile a parsed ``DSLRule`` into a :class:`CompiledRuleArtifact` through the core
     calculus (``quarry.engine.lower``). On any unsupported construct or construction limit,
@@ -4400,7 +5054,8 @@ def compile_rule(
     ``None`` lifts it), the result's ``ok`` is False with located diagnostics and
     ``artifact=None``. ``decompose`` builds the rule's decision tree (see ``compile_core``).
     ``response_schemas`` maps each model alias to its completion response schema, which types
-    the rule's ``.json`` reads; without one, a rule cannot read ``.json``."""
+    the rule's ``.json`` reads; without one, a rule cannot read ``.json``. ``transforms`` is
+    the immutable registry resolved into transform expressions at compile time."""
     from quarry.engine.lower import compile_core
 
     compatibility_issue = check_rule_compatibility(rule)
@@ -4414,7 +5069,11 @@ def compile_rule(
         )
         return CompileResult(rule_name, None, diagnostics)
     return compile_core(
-        rule, max_work=max_work, decompose=decompose, response_schemas=response_schemas
+        rule,
+        max_work=max_work,
+        decompose=decompose,
+        response_schemas=response_schemas,
+        transforms=transforms,
     )
 
 
