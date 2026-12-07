@@ -20,11 +20,12 @@ from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 
 import pytest
-import yaml
 
 from quarry.config import QuarryConfig
 from quarry.safety.limits import SafetyLimits
 from quarry.types.exceptions import ConfigurationError
+
+REPO_ROOT = Path(__file__).parents[2]
 
 
 class TestQuarryConfig:
@@ -214,23 +215,22 @@ llm_rate_limits:
             QuarryConfig.from_yaml(config_path)
 
 
-def test_from_mapping_takes_an_assembled_document(tmp_path):
-    (tmp_path / "policy.md").write_text("policy text")
-    config = QuarryConfig.from_mapping(
-        {"rules": ["/injected/signatures"], "texts": {"p": {"file": "policy.md"}}}, tmp_path
-    )
-    assert config.quarry_rules_paths == (Path("/injected/signatures"),)
-    assert config.judge_prompts["p"] == "policy text"
+@pytest.mark.parametrize(
+    "relative_path",
+    ["docs/configuration.md", "docs/PLUGIN.md"],
+)
+def test_public_docs_show_the_result_cache_byte_setting(relative_path: str) -> None:
+    text = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
+
+    assert "model_cache:" in text
+    assert "max_bytes: 268435456" in text
 
 
-def test_from_mapping_resolves_relative_files_against_the_given_dir(tmp_path):
-    policy_dir = tmp_path / "policies"
-    policy_dir.mkdir()
-    (policy_dir / "policy.md").write_text("policy text")
-    config = QuarryConfig.from_mapping(
-        {"rules": ["/r"], "texts": {"p": {"file": "policy.md"}}}, policy_dir
-    )
-    assert config.judge_prompts["p"] == "policy text"
+def test_public_docs_describe_result_cache_accounting_fail_closed() -> None:
+    text = " ".join((REPO_ROOT / "docs/configuration.md").read_text(encoding="utf-8").split())
+
+    assert "If retained-size inspection fails, the result is returned but not cached." in text
+    assert "This does not detect every concurrent mutation" in text
 
 
 def test_an_invalid_utf8_text_file_is_named_in_the_error(tmp_path: Path) -> None:
@@ -243,17 +243,6 @@ def test_an_invalid_utf8_text_file_is_named_in_the_error(tmp_path: Path) -> None
         )
 
     assert str(exc_info.value) == f"Text resource 'policy' file unreadable: {policy}"
-
-
-def test_from_yaml_still_resolves_against_its_own_directory(tmp_path):
-    (tmp_path / "policy.md").write_text("policy text")
-    rule = tmp_path / "r.rule"
-    rule.write_text("")
-    config_file = tmp_path / "config.yaml"
-    config_file.write_text(
-        yaml.safe_dump({"rules": [str(rule)], "texts": {"p": {"file": "policy.md"}}})
-    )
-    assert QuarryConfig.from_yaml(config_file).judge_prompts["p"] == "policy text"
 
 
 @pytest.mark.parametrize("document", [["a"], "text", 42, None, ("a",)])

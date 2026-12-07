@@ -30,8 +30,10 @@ import random
 import re
 import string
 import sys
+import traceback
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, is_dataclass, replace
 from types import SimpleNamespace
@@ -45,11 +47,51 @@ from quarry.cache.constants import REFUSAL_TTL_SECONDS
 from quarry.cache.keys import input_key, object_identity
 from quarry.config import InferenceModelConfig, QuarryConfig, ScoreConfig
 from quarry.core.conversation import Conversation
-from quarry.integrations.model_usage import ModelRetryHistory, ModelUsage, track_model_call
+from quarry.integrations.adapter_transforms import (
+    keep_transform,
+    read_transform,
+    transform_error,
+    transform_unit_snapshot,
+)
+from quarry.integrations.message_ranges import (
+    MessageRangeIndex,
+    RangeBudget,
+    RangeMetrics,
+    gather_split_tasks,
+)
+from quarry.integrations.message_readability import require_model_messages
+from quarry.integrations.model_usage import (
+    RETRYABLE_ERROR_CODES,
+    ModelPreparationFailure,
+    ModelRetryHistory,
+    ModelUsage,
+    track_model_call,
+)
 from quarry.integrations.rate_limiter import LLMRateLimiter
+from quarry.integrations.shared_transforms import (
+    TRANSFORM_BATCH_SIZE,
+    InvalidSharedTransform,
+    gather_transform_batch,
+    read_shared_transform,
+    registered_cache_identity,
+    shared_record,
+    transform_input_size,
+)
 from quarry.safety.limits import SafetyLimits
-from quarry.safety.timer import QuarryTimeoutError, clamp_to_evaluation_deadline
+from quarry.safety.timer import (
+    QuarryTimeoutError,
+    clamp_to_evaluation_deadline,
+    raise_if_evaluation_expired,
+)
 from quarry.telemetry import ModelOperation, public_model_operation
+from quarry.types.adapter_transforms import (
+    DecodeLimitError,
+    LocalTransformConfig,
+    ModelTransformConfig,
+    TransformCacheIdentity,
+    TransformResult,
+    checked_transform_parts,
+)
 from quarry.types.exceptions import (
     MODEL_REFUSED,
     ConfigurationError,
@@ -59,6 +101,7 @@ from quarry.types.exceptions import (
     ModelError,
     QuarryError,
 )
+from quarry.types.media import require_media_part, require_message_media, require_readable_media
 from quarry.types.messages import (
     AssistantMessage,
     Messages,
@@ -76,6 +119,8 @@ from quarry.types.results import (
     ResultItem,
     Span,
 )
+
+_MESSAGE_TRANSFORM_PART = ContextVar("quarry_message_transform_part", default=False)
 
 MessageBuilderV1 = Callable[[str, Conversation, str, ScoreConfig], list[dict[str, Any]]]
 MessageBuilderV2 = Callable[
@@ -239,10 +284,15 @@ def _tool_dicts(tools: Sequence[Tool] | None) -> list[dict[str, Any]]:
 def _message_dicts(messages: Messages) -> list[dict[str, Any]]:
     """Validate a message selection before projecting it for a model call."""
 
+    if not messages:
+        raise ModelError("model input is empty; nothing to score")
     try:
         messages.assert_self_contained()
     except ValueError as exc:
-        raise ModelError(str(exc)) from exc
+        raise InvalidInputError("model input does not contain exact call/result links") from exc
+    for message in messages:
+        message._require_model_readable()
+        require_message_media(message)
     return messages.to_openai_messages()
 
 
@@ -1774,6 +1824,25 @@ async def _read(response: Any, read: Callable[[Any], Any] | None) -> Any:
     return await value if inspect.isawaitable(value) else value
 
 
+async def _invoke_transform_adapter(name: str, operation: Callable[[], Any]) -> Any:
+    """Keep host exception payloads out of transform diagnostics and retry metadata."""
+
+    try:
+        raw = operation()
+        return await raw if inspect.isawaitable(raw) else raw
+    except (DecodeLimitError, QuarryTimeoutError, TimeoutError):
+        raise
+    except LLMError as exc:
+        raw_code = dict.get(exc.details, "code") if type(exc.details) is dict else None
+        allowed = RETRYABLE_ERROR_CODES | {MODEL_REFUSED}
+        code = raw_code if type(raw_code) is str and raw_code in allowed else "adapter_error"
+        raise LLMError("Transform adapter request failed", {"code": code}) from exc
+    except (TypeError, ValueError) as exc:
+        raise TypeError("Transform adapter failed") from exc
+    except Exception as exc:
+        raise transform_error(name, "adapter_error", "adapter failed") from exc
+
+
 class ModelInferenceBackend:
     """Resolve configured remote models without coupling them to request objects."""
 
@@ -2064,6 +2133,348 @@ class ModelInferenceBackend:
             raise ConfigurationError(f"Inference model '{model_id}' was not loaded")
         return model
 
+    def _transform_adapter(self, name: str) -> tuple[Any, Any, tuple[str, ...]]:
+        definition = self.config.transforms.get(name)
+        if type(definition) is LocalTransformConfig:
+            adapter_name, settings = definition.adapter, definition
+        elif type(definition) is ModelTransformConfig:
+            settings = self._model(definition.model)
+            adapter_name = settings.adapter
+        else:
+            raise ConfigurationError(f"Adapter transform {name!r} is not configured")
+        adapter = self.adapters.get(adapter_name)
+        local = getattr(adapter, "local", None)
+        if type(local) is not bool:
+            raise ConfigurationError(
+                f"Transform {name!r} adapter must declare a boolean local flag"
+            )
+        if local != (type(definition) is LocalTransformConfig):
+            raise ConfigurationError(
+                f"Transform {name!r} adapter locality does not match its configuration; "
+                "use adapter for local work and model for model-backed work"
+            )
+        if callable(getattr(adapter, "transform_messages", None)):
+            if not local or type(definition) is not LocalTransformConfig:
+                raise ConfigurationError(
+                    f"Transform {name!r} whole-message adapter must run locally"
+                )
+            if definition.parts is not None:
+                raise ConfigurationError(
+                    f"Transform {name!r} whole-message adapter cannot select parts"
+                )
+            return adapter, settings, ()
+        if not callable(getattr(adapter, "transform", None)):
+            raise ConfigurationError(f"Transform {name!r} requires an adapter with transform()")
+        try:
+            declared = getattr(adapter, "transform_parts", None)
+            if type(declared) is frozenset:
+                declared = tuple(declared)
+            supported = checked_transform_parts(declared)
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError(
+                f"Transform {name!r} adapter has invalid transform_parts"
+            ) from exc
+        if supported is None:
+            raise ConfigurationError(f"Transform {name!r} adapter must declare transform_parts")
+        parts = definition.parts if definition.parts is not None else supported
+        if not set(parts) <= set(supported):
+            raise ConfigurationError(f"Transform {name!r} selects parts its adapter cannot read")
+        if local:
+            registered_cache_identity(adapter, name)
+        return adapter, settings, parts
+
+    def require_transforms(self, names: Collection[str]) -> None:
+        """Validate host registration, model loading and part capabilities before use."""
+
+        for name in sorted(names):
+            self._transform_adapter(name)
+
+    def transform_parts(self, name: str) -> tuple[str, ...]:
+        """The selected supported wire part types; other part types pass through unchanged."""
+
+        return self._transform_adapter(name)[2]
+
+    def transform_cache_identity(self, name: str) -> TransformCacheIdentity | None:
+        """Return the host's explicit deterministic part-transform cache declaration."""
+        adapter, settings, parts = self._transform_adapter(name)
+        return (
+            registered_cache_identity(adapter, name)
+            if type(settings) is LocalTransformConfig and parts
+            else None
+        )
+
+    async def transform_units(
+        self,
+        name: str,
+        units: Sequence[dict[str, Any]],
+        *,
+        timeout: float | None = None,
+        _message_value: bool = False,
+    ) -> list[TransformResult]:
+        """Execute at most 16 ordered parts; only explicitly versioned local work overlaps.
+
+        Aggregate input, output and mapping bounds apply to each batch. All owned children
+        finish or cancel before a failure escapes. Valid completed items may remain cached.
+        """
+        from quarry.types.transforms import (
+            MAX_TRANSFORM_INPUT_CHARACTERS,
+            MAX_TRANSFORM_MAPPING_SEGMENTS,
+            MAX_TRANSFORM_OUTPUT_CHARACTERS,
+        )
+
+        shared = self.transform_cache_identity(name) is not None
+        if type(units) not in (list, tuple) or len(units) > TRANSFORM_BATCH_SIZE:
+            raise transform_error(name, "invalid_input", "transform batch exceeds its part limit")
+        try:
+            snapshots = [transform_unit_snapshot(unit, _check_unicode=False) for unit in units]
+        except (TypeError, ValueError) as exc:
+            raise transform_error(name, "invalid_input", "invalid transform batch input") from exc
+        size = sum(map(transform_input_size, snapshots))
+        if size > MAX_TRANSFORM_INPUT_CHARACTERS:
+            raise transform_error(name, "invalid_input", "transform batch exceeds its input limit")
+        output = segments = 0
+
+        async def one(unit):
+            nonlocal output, segments
+            call = self.transform_message_unit if _message_value else self.transform_unit
+            result = (
+                await call(name, unit)
+                if timeout is None
+                else await call(name, unit, timeout=timeout)
+            )
+            result = read_transform(keep_transform(result, unit, name), unit)
+            output += len(result.text)
+            segments += len(result.runs)
+            if (
+                output > MAX_TRANSFORM_OUTPUT_CHARACTERS
+                or segments > MAX_TRANSFORM_MAPPING_SEGMENTS
+            ):
+                raise transform_error(
+                    name, "invalid_output", "transform batch exceeds its output limit"
+                )
+            return result
+
+        if shared:
+            return await gather_transform_batch(one(unit) for unit in snapshots)
+        return [await one(unit) for unit in snapshots]
+
+    async def transform_messages(self, name: str, messages: Messages) -> Messages:
+        """Apply one local uncached, text-preserving rewrite of an ordered message selection."""
+
+        if not isinstance(messages, Messages):
+            raise TypeError("whole-message transform input must be Messages")
+        raise_if_evaluation_expired()
+        adapter, settings, parts = self._transform_adapter(name)
+        if parts:
+            raise ConfigurationError(f"Transform {name!r} is a part transform")
+        positions = tuple(
+            index for index, message in enumerate(messages) if message._readable_for_rewrite()
+        )
+        if not positions:
+            return messages
+        await require_readable_media(messages, rewritable_only=True)
+        try:
+            async with asyncio.timeout(clamp_to_evaluation_deadline(None)):
+                raw = await _invoke_transform_adapter(
+                    name,
+                    lambda: adapter.transform_messages(
+                        settings, [messages[index].to_openai_dict() for index in positions]
+                    ),
+                )
+            raise_if_evaluation_expired()
+            return await messages._rewritten_async(raw, positions=positions)
+        except (TypeError, ValueError, ConversationValidationError) as exc:
+            raise transform_error(
+                name, "invalid_output", "invalid text-preserving message rewrite"
+            ) from exc
+        except DecodeLimitError as exc:
+            raise transform_error(name, "decode_limit", "decoder limit reached") from exc
+        except TimeoutError as exc:
+            raise_if_evaluation_expired()
+            raise transform_error(name, "timeout", "message adapter timed out") from exc
+        except LLMError as exc:
+            if exc.details.get("code") == MODEL_REFUSED:
+                raise transform_error(
+                    name, "invalid_output", "adapter returned no rewrite"
+                ) from exc
+            raise
+        except (QuarryError, QuarryTimeoutError):
+            raise
+        except Exception as exc:
+            raise transform_error(name, "adapter_error", "message adapter failed") from exc
+
+    async def transform_unit(
+        self, name: str, unit: dict[str, Any], *, timeout: float | None = None
+    ) -> TransformResult:
+        """Transform one part, validating before caching and charging only model adapters.
+
+        A host adapter declares ``transform_parts`` and implements
+        ``transform(config, part, *, timeout=None)``. It may return text or TransformResult,
+        synchronously or asynchronously. Synchronous local adapters must check deadlines
+        cooperatively during long work. No user-selected module is imported.
+        """
+
+        return await self._transform_unit(
+            name, unit, timeout=timeout, cache_local=not _MESSAGE_TRANSFORM_PART.get()
+        )
+
+    async def transform_message_unit(
+        self, name: str, unit: dict[str, Any], *, timeout: float | None = None
+    ) -> TransformResult:
+        """Compute a part with the enclosing message value's local-cache policy.
+
+        Unversioned local adapters process equal parts in separate messages independently.
+        Explicitly versioned deterministic adapters may share validated relative outputs;
+        model-backed work retains its existing physical request caching.
+        """
+
+        # Keep the existing injected/subclassed transform_unit hook in the dispatch path.
+        # The task-local flag only changes this backend's local raw-part cache policy.
+        token = _MESSAGE_TRANSFORM_PART.set(True)
+        try:
+            if timeout is None:
+                return await self.transform_unit(name, unit)
+            return await self.transform_unit(name, unit, timeout=timeout)
+        finally:
+            _MESSAGE_TRANSFORM_PART.reset(token)
+
+    async def _transform_unit(
+        self,
+        name: str,
+        unit: dict[str, Any],
+        *,
+        timeout: float | None,
+        cache_local: bool,
+    ) -> TransformResult:
+        raise_if_evaluation_expired()
+        adapter, settings, parts = self._transform_adapter(name)
+        try:
+            snapshot = transform_unit_snapshot(unit)
+        except (TypeError, ValueError) as exc:
+            raise transform_error(name, "invalid_input", str(exc)) from exc
+        if snapshot["type"] not in parts:
+            raise transform_error(name, "invalid_input", "part is outside the selected part types")
+        require_media_part(None, snapshot)
+        definition = self.config.transforms[name]
+        cache_identity = (
+            registered_cache_identity(adapter, name)
+            if type(definition) is LocalTransformConfig
+            else None
+        )
+
+        async def local_request(*, timeout):
+            try:
+                async with asyncio.timeout(timeout):
+                    try:
+                        raw = await _invoke_transform_adapter(
+                            name,
+                            lambda: adapter.transform(
+                                settings, deepcopy(snapshot), timeout=timeout
+                            ),
+                        )
+                    except TimeoutError as exc:
+                        # An adapter-raised timeout belongs to the shared work. A caller's
+                        # deadline cancels the body and raises from the surrounding context.
+                        raise transform_error(name, "timeout", "adapter timed out") from exc
+                    raise_if_evaluation_expired()
+                    return keep_transform(raw, snapshot, name)
+            except (QuarryError, QuarryTimeoutError, TimeoutError):
+                raise
+            except Exception as exc:
+                raise transform_error(name, "adapter_error", "adapter failed") from exc
+
+        try:
+            if type(definition) is ModelTransformConfig:
+                return await self._call(
+                    definition.model,
+                    settings.model,
+                    adapter,
+                    "transform",
+                    settings,
+                    lambda: (deepcopy(snapshot),),
+                    key=("adapter-transform-v1", input_key(snapshot)),
+                    timeout=timeout,
+                    prepare=lambda raw: keep_transform(raw, snapshot, name),
+                    read=lambda kept: read_transform(kept, snapshot),
+                    dispatch=lambda config, part, *, timeout: _invoke_transform_adapter(
+                        name, lambda: adapter.transform(config, part, timeout=timeout)
+                    ),
+                )
+            wait_timeout = timeout
+            if timeout is not None:
+                if not math.isfinite(timeout):
+                    raise ValueError("Timeout must be finite or None")
+                if timeout <= 0:
+                    wait_timeout = None
+            provider_timeout = (
+                wait_timeout if wait_timeout is not None else clamp_to_evaluation_deadline(None)
+            )
+            if not cache_local and cache_identity is None:
+                async with asyncio.timeout(wait_timeout):
+                    return read_transform(await local_request(timeout=provider_timeout), snapshot)
+            if cache_identity is not None:
+                key = input_key(
+                    "shared-local-transform-v1", cache_identity, settings, parts, snapshot
+                )
+
+                async def shared_request(*, timeout):
+                    return shared_record(key, await local_request(timeout=timeout))
+
+                async with asyncio.timeout(wait_timeout):
+                    for attempt in range(2):
+                        record = await result_cache.call(
+                            key,
+                            shared_request,
+                            retry_on=_starters_limit,
+                            timeout=provider_timeout,
+                        )
+                        try:
+                            return read_shared_transform(record, key, snapshot, name)
+                        except InvalidSharedTransform as exc:
+                            result_cache.forget(key, expected=record)
+                            if attempt:
+                                raise transform_error(
+                                    name,
+                                    "invalid_output",
+                                    "shared transform cache returned invalid data",
+                                ) from exc
+                raise AssertionError("shared transform retry exhausted")
+            key = input_key("local-transform-v1", object_identity(adapter), settings, snapshot)
+            async with asyncio.timeout(wait_timeout):
+                kept = await result_cache.call(
+                    key,
+                    local_request,
+                    alone=True,
+                    retry_on=_starters_limit,
+                    timeout=provider_timeout,
+                )
+                return read_transform(kept, snapshot)
+        except DecodeLimitError as exc:
+            raise transform_error(name, "decode_limit", "decoder limit reached") from exc
+        except TimeoutError as exc:
+            raise transform_error(name, "timeout", "adapter timed out") from exc
+        except LLMError as exc:
+            if exc.details.get("code") == "timeout":
+                raise transform_error(name, "timeout", "adapter timed out") from exc
+            if exc.details.get("code") == MODEL_REFUSED:
+                raise transform_error(
+                    name, "invalid_output", "adapter returned no transform"
+                ) from exc
+            if type(definition) is ModelTransformConfig:
+                other = exc.details.get("model")
+                if isinstance(other, str) and other != definition.model:
+                    raise LLMError(
+                        exc.message.replace(other, definition.model),
+                        {**exc.details, "model": definition.model},
+                    ) from exc
+            raise
+        except ModelError as exc:
+            if exc.details.get("transform") not in {None, name}:
+                raise transform_error(
+                    name, exc.details.get("code", "adapter_error"), "adapter failed"
+                ) from exc
+            raise
+
     async def _call(
         self,
         model_id: str,
@@ -2076,6 +2487,8 @@ class ModelInferenceBackend:
         key: tuple[Any, ...],
         timeout: float | None,
         read: Callable[[Any], Any] | None = None,
+        prepare: Callable[[Any], Any] | None = None,
+        dispatch: Callable[..., Any] | None = None,
         refusals: bool = False,
     ) -> Any:
         """Send one adapter request, ``adapter.<method>(model, *payload())``, or reuse the
@@ -2096,33 +2509,53 @@ class ModelInferenceBackend:
         ``read`` is what the caller makes of the response, such as a validated score. A
         response it rejects is dropped from the cache, so the next caller asks again. With
         ``refusals``, a provider's refusal is the response: it is kept and returned as a
-        ``_Refused``, which ``read`` never sees.
+        ``_Refused``, which ``read`` never sees. ``prepare`` validates and compacts a
+        transform reply before cache admission; its version is part of the caller's key.
         """
 
-        send = getattr(adapter, method)
         retry_history = ModelRetryHistory()
 
         async def request(*, timeout: float | None) -> Any:
+            def prepare_attempt():
+                # Construct a fresh payload for each retry. A host adapter may mutate it.
+                try:
+                    arguments = payload()
+                except LLMError as exc:
+                    raise _attributed_failure(
+                        exc.message, exc, model_id, private_model=rate_limit_model
+                    ) from exc
+                send = getattr(adapter, method) if dispatch is None else dispatch
+
+                async def invoke(attempt_timeout):
+                    response = send(model, *arguments, timeout=attempt_timeout)
+                    return await response if inspect.isawaitable(response) else response
+
+                return invoke
+
+            async def invoke_unprepared(attempt_timeout):
+                return await prepare_attempt()(attempt_timeout)
+
             try:
-                arguments = payload()
-            except LLMError as exc:
-                raise _attributed_failure(
-                    exc.message, exc, model_id, private_model=rate_limit_model
-                ) from exc
-            try:
-                return await self._send(
+                response = await self._send(
                     model_id,
                     rate_limit_model,
-                    lambda attempt_timeout: send(model, *arguments, timeout=attempt_timeout),
+                    invoke_unprepared,
                     operation_name=public_model_operation(method),
                     timeout=timeout,
                     retry_history=retry_history,
+                    attempt_factory=prepare_attempt,
                 )
+                if isinstance(response, ModelPreparationFailure):
+                    # Preparation did not invoke an adapter. Preserve its original failure
+                    # outside provider retry/normalization and release finished host frames.
+                    traceback.clear_frames(response.error.__traceback__)
+                    raise response.error
             except LLMError as exc:
                 reason = _refusal_reason(exc) if refusals else None
                 if reason is None:
                     raise
                 return _Refused(reason, _REFUSAL_MESSAGES[reason])
+            return response if prepare is None else prepare(response)
 
         # An adapter's configuration is not visible in its class, so each instance names its
         # own results.
@@ -2182,6 +2615,12 @@ class ModelInferenceBackend:
         # A request is shaped by the provider settings and its own operation's section; a
         # category, class index, span head or score calibration only reads the response, and
         # a score's builder and boundary only shape the messages its key names.
+        if method == "transform":
+            # A host transform receives the whole model configuration and may read every
+            # field, so none of its operation sections can be omitted from request identity.
+            digest = input_key(model)
+            self._settings_digests[(method, id(model))] = (model, digest)
+            return digest
         section = _REQUEST_SECTIONS.get(method)
         sections: dict[str, Any] = {name: None for name in _OPERATION_SECTIONS}
         if section == "score" and model.score is not None:
@@ -2212,6 +2651,7 @@ class ModelInferenceBackend:
         operation_name: ModelOperation,
         timeout: float | None,
         retry_history: ModelRetryHistory,
+        attempt_factory: Callable[[], Callable[[float | None], Awaitable[Any]]] | None = None,
     ) -> Any:
         """Run one logical model call and normalize its final provider failure."""
 
@@ -2224,6 +2664,7 @@ class ModelInferenceBackend:
                     operation_name=operation_name,
                     timeout=timeout,
                     retry_history=retry_history,
+                    attempt_factory=attempt_factory,
                 )
         except LLMError as exc:
             # Adapters know the physical provider model, while authored rules know only the
@@ -2388,6 +2829,7 @@ class ModelInferenceBackend:
     ) -> JudgeResult | _Refused:
         """Send one score request, or reuse the response to the same request."""
 
+        await require_model_messages(messages)
         tool_dicts = _tool_dicts(tools)
         if self.config.config_version == 2:
             # A version 2 builder reads only its arguments, so the request is named by them,
@@ -2523,6 +2965,7 @@ class ModelInferenceBackend:
     ) -> Any:
         """Return ``read`` of one opaque message-classification response."""
 
+        await require_model_messages(messages)
         tool_dicts = _tool_dicts(tools)
 
         def payload() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -2727,6 +3170,7 @@ class ModelInferenceBackend:
                 )
             return message, value
 
+        await require_model_messages(messages)
         tool_dicts = _tool_dicts(tools)
         outcome = await self._complete_message_wire(
             model_id,
@@ -2879,6 +3323,7 @@ class ModelInferenceBackend:
     ) -> int:
         """Count completion-shaped input tokens for canonical messages and tools."""
 
+        await require_model_messages(messages)
         tool_dicts = _tool_dicts(tools)
         return await self._count_messages(
             model_id,
@@ -3009,8 +3454,25 @@ class ModelInferenceBackend:
         context: Messages | None,
         *,
         timeout: float | None,
+        _range_metrics: RangeMetrics | None = None,
     ) -> tuple[Messages, ...]:
         """Build the chunks after public argument validation."""
+
+        await require_model_messages(messages, standalone=False)
+        if context is not None:
+            await require_model_messages(context, standalone=False)
+        range_budget = RangeBudget(_range_metrics)
+        range_indexes: dict[int, MessageRangeIndex] = {}
+        range_lock = asyncio.Lock()
+
+        async def range_index(position: int) -> MessageRangeIndex:
+            message = messages[position]
+            async with range_lock:
+                prepared = range_indexes.get(id(message))
+                if prepared is None:
+                    prepared = await MessageRangeIndex.prepare(message, range_budget)
+                    range_indexes[id(message)] = prepared
+                return prepared
 
         async def count(selection: Messages) -> int:
             return await self._count_messages(
@@ -3025,29 +3487,78 @@ class ModelInferenceBackend:
             return _llm_error("conversation_too_large", detail, model_id)
 
         def text_of(ordinal: int) -> str:
-            return messages._root._items[ordinal].content
+            return messages[ordinal].content
 
-        def piece(ordinal: int, start: int, end: int) -> Messages:
-            return messages._select_ranges((ordinal,), {ordinal: (start, end)})
+        async def piece(ordinal: int, start: int, end: int) -> Messages:
+            prepared = await range_index(ordinal)
+            selected = messages[ordinal : ordinal + 1]
+            selected._install_variants((prepared.segment(start, end),))
+            object.__setattr__(selected, "_chunk", True)
+            await range_budget.checkpoint()
+            return selected
 
-        context_ordinals = () if context is None else context._ordinals
-        body = tuple(ordinal for ordinal in messages._ordinals if ordinal not in context_ordinals)
+        async def count_piece(ordinal: int, start: int, end: int) -> int:
+            return await count(await piece(ordinal, start, end))
+
+        # Packing keys are local positions. Two occurrences may have one source index
+        # while holding different text, roles, or provenance.
+        context_positions: list[int] = []
+        external_context: list[int] = []
+        consumed: set[int] = set()
+        if context is not None:
+            available: dict[int, list[int]] = {}
+            by_ordinal: dict[int, list[int]] = {}
+            for position in range(len(messages) - 1, -1, -1):
+                available.setdefault(id(messages[position]), []).append(position)
+                by_ordinal.setdefault(messages[position].message_index, []).append(position)
+            for message in context:
+                position = None
+                for matches in (
+                    available.get(id(message), []),
+                    by_ordinal.get(message.message_index, []),
+                ):
+                    while matches and matches[-1] in consumed:
+                        matches.pop()
+                    if matches:
+                        position = matches.pop()
+                        break
+                if position is None:
+                    external_context.append(message.message_index)
+                else:
+                    consumed.add(position)
+                    context_positions.append(position)
+        context_ordinals = tuple(context_positions)
+        body = tuple(position for position in range(len(messages)) if position not in consumed)
         if not body:
             raise ValueError("split input holds no messages besides its context")
-        if context_ordinals and context_ordinals[-1] > body[0]:
-            # A view keeps transcript order, so only a leading context starts every chunk.
+        if (
+            context_ordinals
+            and (
+                max(context_ordinals) > body[0]
+                or context_ordinals != tuple(sorted(context_ordinals))
+            )
+            or external_context
+            and max(external_context) >= min(messages[position].message_index for position in body)
+        ):
+            # Only a leading context can prefix every chunk without reordering its body.
             raise ValueError("split context must come before every message it is split from")
 
         def chunk(ranges: dict[int, tuple[int, int] | None]) -> Messages:
-            ordinals = sorted({*context_ordinals, *ranges})
-            return messages._select_ranges(
-                ordinals,
-                {
-                    ordinal: text_range
-                    for ordinal, text_range in ranges.items()
-                    if text_range is not None and text_range != (0, len(text_of(ordinal)))
-                },
-            )
+            positions = sorted(ranges)
+            prefix = tuple(context) if context is not None else ()
+            variants = (*prefix, *(messages[position] for position in positions))
+            selected = messages._view_ordinals(message.message_index for message in variants)
+            selected._install_variants(variants)
+            replacements = {
+                len(prefix) + local: range_indexes[id(messages[position])].segment(*text_range)
+                for local, position in enumerate(positions)
+                if (text_range := ranges.get(position)) is not None
+                and text_range != (0, len(text_of(position)))
+            }
+            if replacements or context is not None:
+                selected = selected._with_position_overrides(replacements)
+            object.__setattr__(selected, "_chunk", True)
+            return selected
 
         whole = chunk(dict.fromkeys(body))
         if await count(whole) <= max_input_tokens:
@@ -3056,8 +3567,8 @@ class ModelInferenceBackend:
         # Counted alone, every message and range also pays the tokenizer's per-request
         # framing, so summed counts overcount a chunk; a chunk of several parts is confirmed.
         context_tokens = 0 if context is None else await count(context)
-        message_tokens = await asyncio.gather(
-            *(count(messages._select_ordinals((ordinal,))) for ordinal in body)
+        message_tokens = await gather_split_tasks(
+            count(messages[ordinal : ordinal + 1]) for ordinal in body
         )
         # Overlap is optional, so it must not force an otherwise fitting message to be cut.
         budget = max_input_tokens - context_tokens
@@ -3083,29 +3594,31 @@ class ModelInferenceBackend:
                 bounds.append(boundary if boundary > bounds[-1] else target)
             bounds.append(end)
             ranges = list(zip(bounds, bounds[1:], strict=False))
-            counts = await asyncio.gather(
-                *(count(piece(ordinal, low, high)) for low, high in ranges)
+            counts = await gather_split_tasks(
+                count_piece(ordinal, low, high) for low, high in ranges
             )
-            nested = await asyncio.gather(
-                *(cut(ordinal, low, high, n) for (low, high), n in zip(ranges, counts, strict=True))
+            nested = await gather_split_tasks(
+                cut(ordinal, low, high, n) for (low, high), n in zip(ranges, counts, strict=True)
             )
             return [part for parts_of in nested for part in parts_of]
 
         async def parts_of(ordinal: int, tokens: int) -> list[_ChunkPart]:
             if tokens <= budget:
                 return [_ChunkPart(ordinal, None, tokens)]
-            source = messages._root._items[ordinal].source_content
-            if not isinstance(source, str) or not source:
+            if context is not None and await count(chunk({ordinal: None})) <= max_input_tokens:
+                # Summing two requests charges framing twice. Keep a whole occurrence
+                # when the actual context-plus-message request fits.
+                return [_ChunkPart(ordinal, None, budget)]
+            message = messages[ordinal]
+            if not message._can_split_text() or not message.content:
                 # Counted alone it pays the request framing twice beside the context, so
                 # only the exact count of its chunk in ``confirm`` can reject it.
                 return [_ChunkPart(ordinal, None, tokens)]
-            return await cut(ordinal, 0, len(source), tokens)
+            await range_index(ordinal)
+            return await cut(ordinal, 0, len(message.content), tokens)
 
-        split_messages = await asyncio.gather(
-            *(
-                parts_of(ordinal, tokens)
-                for ordinal, tokens in zip(body, message_tokens, strict=True)
-            )
+        split_messages = await gather_split_tasks(
+            parts_of(ordinal, tokens) for ordinal, tokens in zip(body, message_tokens, strict=True)
         )
         packed: list[list[_ChunkPart]] = [[]]
         used = 0
@@ -3117,8 +3630,8 @@ class ModelInferenceBackend:
             used += part.tokens
 
         def has_text(part: _ChunkPart) -> bool:
-            source = messages._root._items[part.ordinal].source_content
-            return isinstance(source, str) and bool(source)
+            message = messages[part.ordinal]
+            return message._can_split_text() and bool(message.content)
 
         async def tail(parts: list[_ChunkPart]) -> dict[int, tuple[int, int] | None]:
             """Return what the next chunk repeats from the end of ``parts``.
@@ -3144,7 +3657,7 @@ class ModelInferenceBackend:
             while room > 0 and start < high:
                 spaces = [text.find(space, start, high) for space in " \n\t"]
                 start = min((index for index in spaces if index >= 0), default=start)
-                tokens = await count(piece(last.ordinal, start, high))
+                tokens = await count_piece(last.ordinal, start, high)
                 if tokens <= room:
                     return {
                         last.ordinal: (start, high),
@@ -3153,7 +3666,7 @@ class ModelInferenceBackend:
                 start = high - int((high - start) * room / tokens * 0.9)
             return {}
 
-        tails = await asyncio.gather(*(tail(parts) for parts in packed[:-1]) if overlap else ())
+        tails = await gather_split_tasks((tail(parts) for parts in packed[:-1]) if overlap else ())
 
         def own_ranges(
             index: int, repeated: dict[int, tuple[int, int] | None] | None = None
@@ -3216,7 +3729,7 @@ class ModelInferenceBackend:
             return view
 
         return tuple(
-            await asyncio.gather(*(confirm(index, view) for index, view in enumerate(chunks)))
+            await gather_split_tasks(confirm(index, view) for index, view in enumerate(chunks))
         )
 
     async def model_split_conversation(

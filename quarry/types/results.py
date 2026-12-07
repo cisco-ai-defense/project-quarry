@@ -23,6 +23,8 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 from typing import Generic, Protocol, TypeVar
 
+from quarry.types.transforms import ContentSourcePart, ContentSourceRange
+
 
 class ResultValue(Protocol):
     """A typed result value with an explicit public serializer."""
@@ -119,10 +121,13 @@ def text_part(owner: object, name: str) -> tuple[int, int, str]:
 class Span:
     """One location in a conversation: from ``start`` of one message to ``end`` of another.
 
-    Offsets index each message's canonical text. Both end messages are inclusive and every
-    message between them is covered whole; ``end_message_index`` defaults to
-    ``message_index``, a range inside one message. A message without text has the single
-    offset ``0``. ``score`` is set when a model scored the span.
+    Offsets index each selected message's text. Both end messages are inclusive and every message
+    between them is covered whole; ``end_message_index`` defaults to ``message_index``, a range
+    inside one message. A message without text has the single offset ``0``. ``score`` is set when
+    a model scored the span. ``source_ranges`` lists exact original ranges for mapped characters;
+    ``source_unmapped`` is true when any covered character was explicitly constructed and has no
+    source position. ``source_parts`` identifies original input parts for derived text such
+    as an image's extracted text without claiming character positions in encoded media.
     """
 
     message_index: int
@@ -130,7 +135,25 @@ class Span:
     end: int
     score: Score | None = None
     end_message_index: int | None = None
+    source_ranges: tuple[ContentSourceRange, ...] = ()
+    source_unmapped: bool = False
+    source_parts: tuple[ContentSourcePart, ...] = ()
     _message: object | None = field(default=None, repr=False, compare=False)
+    # Input text has its own place and canonical owner, independent of chat messages.
+    source: InputText | None = None
+    source_field: str | None = None
+    end_source_field: str | None = None
+    precision: str = "exact"
+    label: str | None = None
+    _source: object | None = field(default=None, repr=False, compare=False)
+    _found_in: tuple[object, int, int, int] | None = field(default=None, repr=False, compare=False)
+    _found: tuple[int, int] | None = field(init=False, default=None, repr=False)
+    place_position: int | None = None
+    end_place_position: int | None = None
+    _whole_call: bool = field(default=False, repr=False, compare=False)
+    _view: object | None = field(default=None, repr=False, compare=False)
+    _view_start: int | None = field(default=None, repr=False, compare=False)
+    _view_end: int | None = field(default=None, repr=False, compare=False)
     # Input text has its own place and canonical owner, independent of chat messages.
     source: InputText | None = None
     source_field: str | None = None
@@ -195,6 +218,20 @@ class Span:
             raise ValueError("span end must be greater than start")
         if self.score is not None and not isinstance(self.score, Score):
             raise TypeError("span score must be a Score")
+        if self.precision not in PRECISIONS:
+            raise ValueError("span precision must be exact, interpolated, or enclosing")
+        if self.label is not None and (not isinstance(self.label, str) or not self.label):
+            raise ValueError("span label must be a nonempty string")
+        if not isinstance(self.source_ranges, tuple) or any(
+            not isinstance(source, ContentSourceRange) for source in self.source_ranges
+        ):
+            raise TypeError("span source_ranges must be ContentSourceRange values")
+        if type(self.source_unmapped) is not bool:
+            raise TypeError("span source_unmapped must be a Boolean")
+        if not isinstance(self.source_parts, tuple) or any(
+            type(part) is not ContentSourcePart for part in self.source_parts
+        ):
+            raise TypeError("span source_parts must be ContentSourcePart values")
         if self.precision not in PRECISIONS:
             raise ValueError("span precision must be exact, interpolated, or enclosing")
         if self.label is not None and (not isinstance(self.label, str) or not self.label):
@@ -286,6 +323,20 @@ class Span:
         data["end"] = self.end
         if self.score is not None:
             data["score"] = self.score.to_dict()
+        if self.source_field is not None:
+            data["field"] = self.source_field
+        if self.end_source_field is not None and self.end_source_field != self.source_field:
+            data["end_field"] = self.end_source_field
+        if self.precision != "exact":
+            data["precision"] = self.precision
+        if self.label is not None:
+            data["label"] = self.label
+        if self.source_ranges:
+            data["source_ranges"] = [source.to_dict() for source in self.source_ranges]
+        if self.source_unmapped:
+            data["source_unmapped"] = True
+        if self.source_parts:
+            data["source_parts"] = [part.to_dict() for part in self.source_parts]
         if self.source_field is not None:
             data["field"] = self.source_field
         if self.end_source_field is not None and self.end_source_field != self.source_field:

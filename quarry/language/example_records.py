@@ -36,6 +36,22 @@ class ExampleRecord:
 
 EXAMPLE_RECORDS = (
     ExampleRecord(
+        id="example:public-rule-call",
+        rule_text="""rule "Blocked request"
+condition:
+    user_said("ignore previous instructions")
+rule "Blocked request in user messages"
+imports:
+    blocked = "Blocked request"
+condition:
+    user_said("ignore previous instructions") and
+    blocked(messages.user_messages)
+""",
+        covered_item_ids=("construct:imports",),
+        matching={"messages": [{"role": "user", "content": "ignore previous instructions"}]},
+        non_matching={"messages": [{"role": "user", "content": "ordinary request"}]},
+    ),
+    ExampleRecord(
         id="example:language-basics",
         rule_text="""rule "Basic message check"
 metadata:
@@ -556,6 +572,57 @@ condition:
         covered_item_ids=("construct:inside",),
         matching={"messages": [{"role": "user", "content": 'The secret is "password".'}]},
         non_matching={"messages": [{"role": "user", "content": "The password is exposed."}]},
+    ),
+    ExampleRecord(
+        id="example:span-lists",
+        rule_text="""rule "Longest suspicious span"
+strings:
+    $short = "ignore"
+    $long = "ignore previous"
+condition:
+    user_said("ignore") and
+    len(outermost(union($short.spans(messages), $long.spans(messages)))) == 1
+""",
+        covered_item_ids=("compiler_form:outermost", "compiler_form:union"),
+        matching={"messages": [{"role": "user", "content": "ignore previous"}]},
+        non_matching={"messages": [{"role": "user", "content": "hello"}]},
+    ),
+    ExampleRecord(
+        id="example:message-composition",
+        rule_text="""rule "Selected model input"
+variables:
+    selected = [item for item in messages if item.role == "user"]
+    input = messages[:1] + selected[-1:] if messages[-1].role == "user" else selected
+condition:
+    model("guard").classify(input) >= 0.8
+""",
+        covered_item_ids=(
+            "construct:addition",
+            "construct:conditional-value",
+            "construct:filter-comprehension",
+        ),
+        backend_required=True,
+    ),
+    ExampleRecord(
+        id="example:message-map",
+        rule_text="""rule "Mapped model input"
+condition:
+    model("judge").classify(
+        [message("user", item.content) for item in messages if item.role == "user"]) > 0.5
+""",
+        covered_item_ids=("construct:map-comprehension",),
+        backend_required=True,
+        matching={"messages": [{"role": "user", "content": "selected input"}]},
+        non_matching={"messages": [{"role": "assistant", "content": "excluded input"}]},
+    ),
+    ExampleRecord(
+        id="example:content-transform",
+        rule_text="""rule "Normalized model input"
+condition:
+    model("guard").classify(messages.transform("normalized")) >= 0.8
+""",
+        covered_item_ids=("compiler_form:messages.transform",),
+        backend_required=True,
     ),
     ExampleRecord(
         id="example:model-spans",

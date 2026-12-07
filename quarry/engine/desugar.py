@@ -35,11 +35,12 @@ from dataclasses import dataclass, replace
 from quarry.engine import core as C
 from quarry.engine.budget import charge
 from quarry.engine.diagnostics import UnsupportedConstruct
-from quarry.engine.extension_surfaces import EVENT_SURFACES
+from quarry.engine.extension_surfaces import EVENT_SURFACES, STATIC_SURFACES
 from quarry.language.runtime import surface_names
 from quarry.types.dsl import (
     AllComprehension,
     AnyComprehension,
+    Assignment,
     BinaryOp,
     FieldAccess,
     FilterComprehension,
@@ -52,6 +53,7 @@ from quarry.types.dsl import (
     StringPosition,
     StringSetQuantifier,
     UnaryOp,
+    walk_condition_nodes,
 )
 from quarry.types.dsl.operators.flow import FlowOp
 from quarry.types.dsl.traversal import condition_child_fields, iter_condition_children
@@ -67,6 +69,27 @@ _NESTED_CHUNKS = (
 )
 _FLOW_FUNCTIONS = ("called_tool", "called_tools", "user_said", "assistant_said")
 ORDERS_INPUT_ITEMS = "orders input items"
+# Reserved binder for a public rule's check over a messages value.
+COMPOSED_CHECK = "\x00composed"
+
+
+def _without_check_bodies(node):
+    """Treat a called rule's body as its own rule when checking outer model nesting."""
+
+    if isinstance(node, (AnyComprehension, AllComprehension)) and node.variable.startswith(
+        COMPOSED_CHECK
+    ):
+        return _without_check_bodies(node.collection)
+    changes = {}
+    for name in condition_child_fields(node):
+        value = getattr(node, name)
+        if hasattr(value, "__dataclass_fields__"):
+            rewritten = _without_check_bodies(value)
+            if rewritten is not value:
+                changes[name] = rewritten
+        elif isinstance(value, (list, tuple)):
+            changes[name] = type(value)(_without_check_bodies(item) for item in value)
+    return replace(node, **changes) if changes else node
 
 
 @dataclass(frozen=True)
@@ -167,12 +190,10 @@ class Desugarer:
             and not isinstance(node, FlowOp)
             and node.operator in ("and", "or")
         ):
-            alias = self._t.scalar_alias(node.left)
-            if alias is not None and node.operator == "and":
-                var, expr = alias
-                return self.cond(self._t.substitute_identifier(node.right, var, expr), scope)
+            if node.operator == "and":
+                return C.conj(self.cond(part, scope) for part in self._unaliased(node, scope))
             left, right = self.cond(node.left, scope), self.cond(node.right, scope)
-            return C.conj([left, right]) if node.operator == "and" else C.disj([left, right])
+            return C.disj([left, right])
         if isinstance(node, UnaryOp) and node.operator == "not":
             return C.neg(self.cond(node.operand, scope))
         if isinstance(node, FlowOp):
@@ -222,6 +243,51 @@ class Desugarer:
         binding = _lookup(scope, var)
         return C.Pred(node, binding.var, binding.surface)
 
+    def _unaliased(self, node, scope=()) -> list:
+        """Inline aliases without changing earlier reads of names already in scope."""
+
+        parts: list = []
+        pending = [node]
+        while pending:
+            current = pending.pop()
+            if isinstance(current, BinaryOp) and current.operator == "and":
+                pending.extend((current.right, current.left))
+            else:
+                parts.append(current)
+        # Expand from the right so a later declaration cannot capture names in
+        # an earlier alias's value when that value is inserted at a later use.
+        index = len(parts) - 1
+        while index >= 0:
+            alias = self._t.scalar_alias(parts[index])
+            if alias is None:
+                index -= 1
+                continue
+            var, expr = alias
+            del parts[index]
+            if any(
+                isinstance(child, Assignment) and child.variable == var
+                for part in parts
+                for child in walk_condition_nodes(_without_check_bodies(part))
+            ):
+                raise UnsupportedConstruct(
+                    f"`as {var}` names two values in one `and`; give each its own name"
+                )
+            # New names may be used before their declaration in this chain. A
+            # shadowing alias keeps the meaning of preceding reads and initializers.
+            visible = set(surface_names()) | {binding.name for binding in scope} | {"params"}
+            visible |= {
+                surface.partition(".")[0]
+                for surface in EVENT_SURFACES.get() | STATIC_SURFACES.get()
+            }
+            if self._value_var is not None:
+                visible.add(self._value_var)
+            first = index if var in visible else 0
+            parts[first:] = [
+                self._t.substitute_identifier(part, var, expr) for part in parts[first:]
+            ]
+            index -= 1
+        return parts
+
     def join(self, node, scope) -> C.Formula | None:
         """``test contains bound`` as one strategy-neutral relation between scoped elements."""
         if not (
@@ -268,13 +334,25 @@ class Desugarer:
     def comprehension(self, node, scope) -> C.Formula:
         """Desugar a comprehension node into a core formula."""
         q = "exists" if isinstance(node, AnyComprehension) else "forall"
+        if node.variable.startswith(COMPOSED_CHECK):
+            reads = self.reads(node.collection, scope)
+            if len(reads) > 1:
+                raise UnsupportedConstruct(
+                    "a rule call reads one enclosing item, not "
+                    + ", ".join(f"`{name}`" for name in sorted(reads))
+                )
+            if reads:
+                binding = _lookup(scope, next(iter(reads)))
+                return C.Pred(node, binding.var, binding.surface)
+            return C.Static(node)
         if self._t.is_special_collection(node):
             if scope:
                 raise UnsupportedConstruct(_NESTED_CHUNKS)
             chunk = self._bind(node.variable, "\x00chunks", C.Events("\x00chunks"))
             return C.ChunkQuant(q, chunk.var, node.collection, self.cond(node.condition, (chunk,)))
-        if self._t.contains_model_call(node.condition):
-            self._check_model_comprehension(node, scope)
+        outer = _without_check_bodies(node.condition)
+        if self._t.contains_model_call(outer):
+            self._check_model_comprehension(replace(node, condition=outer), scope)
         if self._t.is_tools(node.collection):
             binding = self._bind(node.variable, "tools", C.Events("tools"))
             body = self.cond(node.condition, (*scope, binding))
@@ -558,33 +636,30 @@ class Desugarer:
                 if not isinstance(alt, _ToolsAlt)
             }
             extension = EVENT_SURFACES.get()
-            conversation = surface_names(domain="event")
+            # Conversation-only flows already have a shared clock.
             if release_surface in extension or sustained_surfaces & extension:
                 self.ordering_sources.append(source or node)
-            ambient = (
-                sustained_surfaces & conversation
-                if release_surface in extension
-                else sustained_surfaces & extension
-            )
-            if release_surface in extension and any(
-                isinstance(alt, _ToolsAlt) for alt in sustained
-            ):
-                ambient |= {"messages", "tool_calls"}
-            if ambient:
-                # A static sustained condition is checked at every mixed-clock
-                # step, including events from otherwise unrelated namespaces.
-                static_sustained = tuple(
-                    alt.body for alt in sustained if isinstance(alt, _ToolsAlt)
-                )
-                self.flow_probes.append(
-                    FlowProbe(
-                        source or node,
-                        (release,),
-                        tuple(sorted(ambient)),
-                        static_sustained=static_sustained,
-                        clock_surfaces=(tuple(sorted(extension)) if static_sustained else ()),
+                conversation = surface_names(domain="event")
+                ambient = (sustained_surfaces & (conversation | extension)) - {release_surface}
+                if release_surface in extension and any(
+                    isinstance(alt, _ToolsAlt) for alt in sustained
+                ):
+                    ambient |= {"messages", "tool_calls"}
+                if ambient:
+                    # A static sustained condition is checked at every mixed-clock
+                    # step, including events from otherwise unrelated namespaces.
+                    static_sustained = tuple(
+                        alt.body for alt in sustained if isinstance(alt, _ToolsAlt)
                     )
-                )
+                    self.flow_probes.append(
+                        FlowProbe(
+                            source or node,
+                            (release,),
+                            tuple(sorted(ambient)),
+                            static_sustained=static_sustained,
+                            clock_surfaces=(tuple(sorted(extension)) if static_sustained else ()),
+                        )
+                    )
             if isinstance(release, _ElementAlt):
                 out.append(
                     C.conj(

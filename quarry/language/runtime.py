@@ -31,10 +31,12 @@ INTERNAL_FUNCTION_NAMES = frozenset(
     {
         "_index",
         "_slice",
+        "_transform",
         "_method_arg",
         "_method_has_parameter",
         "_string_spans",
         "_extract_windows",
+        "_input_message",
     }
 )
 
