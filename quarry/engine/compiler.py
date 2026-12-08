@@ -1969,6 +1969,7 @@ class _Compiler:
                 parameters,
             ),
             response_schemas=self._response_schemas,
+            transforms=self._transforms,
         )
         if not nested.ok:
             raise UnsupportedConstruct(
