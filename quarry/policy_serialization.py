@@ -311,8 +311,7 @@ def _dfa_to_wire(dfa: DFA) -> dict[str, Any]:
 
 
 def _called_rule_path(path: tuple[int, ...], identity: int, count: list[int]) -> tuple[int, ...]:
-    """Count occurrences, retaining only ancestors so shared siblings each consume work."""
-
+    # Count each occurrence and track only ancestors, so shared siblings are not cycles.
     if identity in path:
         raise _fail("called-rule artifacts must not form a cycle")
     if len(path) > MAX_NESTED_RULE_DEPTH:
@@ -544,6 +543,8 @@ def serialize_compiled_policy(policy: CompiledPolicy) -> bytes:
     _check_wire_schemas()
     scanner = policy._scanner
     artifact = scanner.compiled_rules[policy._rule_name]
+    # Bound the artifact graph before traversing it to derive resources.
+    artifact_wire = _artifact_to_wire(artifact)
     derived_requirements = requirements_from_artifact(artifact)
     mismatched_requirements = sorted(
         name
@@ -567,13 +568,21 @@ def serialize_compiled_policy(policy: CompiledPolicy) -> bytes:
         "models": dict(policy._model_hashes),
         "rule": {
             "metadata": dict(rule.metadata),
-            "artifact": _artifact_to_wire(artifact),
+            "artifact": artifact_wire,
         },
     }
     if policy._input_hashes:
         payload["inputs"] = dict(policy._input_hashes)
     if policy._adapter_hashes:
         payload["adapters"] = dict(policy._adapter_hashes)
+    if policy._omit_legacy_flow_requirements:
+        if (
+            artifact.flow_requirements
+            or artifact.orders_input_items
+            or (artifact.read_surfaces - surface_names())
+        ):
+            raise RuntimeError("cannot omit flow requirements from an input-aware artifact")
+        del payload["rule"]["artifact"]["flow_requirements"]
     return orjson.dumps(payload, option=orjson.OPT_SORT_KEYS)
 
 
@@ -1174,12 +1183,15 @@ def _artifact_from_wire(
     _computed_count: list[int] | None = None,
 ) -> CompiledRuleArtifact:
     value = _mapping(raw, "rule.artifact")
+    # Report incompatible compilers before checking their version-specific fields.
     compiler_version = _string(value.get("compiler_version"), "rule.artifact.compiler_version")
     if compiler_version != COMPILER_VERSION:
         raise _fail(
             f"compiler_version {compiler_version!r} is unsupported; expected {COMPILER_VERSION!r}"
         )
-    _exact_keys(value, _ARTIFACT_KEYS, "rule.artifact")
+    legacy_flows = "flow_requirements" not in value
+    expected = _ARTIFACT_KEYS - {"flow_requirements"} if legacy_flows else _ARTIFACT_KEYS
+    _exact_keys(value, expected, "rule.artifact")
     count = [0] if _count is None else _count
     computed_count = [0] if _computed_count is None else _computed_count
     if _computed_depth > MAX_COMPUTED_CONDITION_DEPTH:
@@ -1210,7 +1222,7 @@ def _artifact_from_wire(
         declared_resources=_declared_resources_from_wire(value["declared_resources"]),
         full_trace_proof=_boolean(value["full_trace_proof"], "rule.artifact.full_trace_proof"),
         decision_tree=_decision_tree_from_wire(value["decision_tree"]),
-        flow_requirements=_flow_requirements_from_wire(value["flow_requirements"]),
+        flow_requirements=_flow_requirements_from_wire(value.get("flow_requirements", [])),
     )
     computed = {}
     computed_rows = _list(value["computed_conditions"], "computed_conditions")
@@ -1252,6 +1264,12 @@ def _artifact_from_wire(
             cost = Cost.LLM.rank
         if artifact.atom_specs[atom_id].cost.rank < cost:
             raise _fail("a computed message condition cannot hide its source or child cost")
+    if legacy_flows and (
+        inputs or artifact.orders_input_items or (artifact.read_surfaces - surface_names())
+    ):
+        raise _fail(
+            "flow_requirements is required for declared-input artifacts; recompile from source"
+        )
     missing_specs = sorted(artifact.automaton_atoms - set(artifact.atom_specs))
     if missing_specs:
         raise _fail("DFA atoms lack specifications: " + ", ".join(missing_specs))
@@ -1613,4 +1631,5 @@ def load_compiled_policy(
         _model_hashes=MappingProxyType(models),
         _input_hashes=MappingProxyType(input_hashes),
         _adapter_hashes=MappingProxyType(adapter_hashes),
+        _omit_legacy_flow_requirements="flow_requirements" not in rule_value["artifact"],
     )

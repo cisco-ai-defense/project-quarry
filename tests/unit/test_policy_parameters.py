@@ -341,19 +341,19 @@ def _parameters(*declarations: str, condition: str) -> str:
         pytest.param(
             _parameters("threshold: number request", condition="true"),
             RuleParseError,
-            "'condition') at line 4, column 1",
+            "Unexpected token `condition` at line 4, column 1",
             id="unknown-binding",
         ),
         pytest.param(
             _parameters("params: number", condition="true"),
             RuleParseError,
-            "'params') at line 3, column 5",
+            "Unexpected token `params` at line 3, column 5",
             id="parameter-named-params",
         ),
         pytest.param(
             _parameters("policy: text", condition="true"),
             RuleParseError,
-            "'policy') at line 3, column 5",
+            "Unexpected token `policy` at line 3, column 5",
             id="parameter-named-policy",
         ),
     ],
@@ -497,11 +497,32 @@ def test_a_raising_timeout_contract_is_kept_and_a_zero_deadline_bounds_the_batch
 _SLOW_GATE = 'rule "Batch"\ncondition:\n    model("judge").score(messages, "c") >= 0.5\n'
 
 
-async def test_a_batch_keeps_results_finished_before_its_deadline(tmp_path) -> None:
-    results = await _policy(tmp_path, _SLOW_GATE).scan_many_async(
-        [_user("fast"), _user("slow"), _user("fast")], deadline_seconds=0.2
+async def test_a_batch_keeps_results_finished_before_its_deadline(tmp_path, monkeypatch) -> None:
+    config, backend, adapter, _ = _runtime(tmp_path)
+    policy = compile_policy(_SLOW_GATE, runtime_config=config, model_inference_backend=backend)
+    now = timer.time.monotonic()
+
+    def clock():
+        return now
+
+    async def score(_config, messages, *, timeout=None):
+        nonlocal now
+        adapter.calls += 1
+        if any(message.get("content") == "slow" for message in messages):
+            deadline = timer.current_evaluation_deadline()
+            assert deadline is not None
+            now = deadline.expires_at
+        return 0.8
+
+    monkeypatch.setattr(timer, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(model_usage, "monotonic", clock)
+    monkeypatch.setattr(adapter, "score", score)
+
+    results = await policy.scan_many_async(
+        [_user("fast"), _user("slow"), _user("fast")], deadline_seconds=10
     )
 
+    assert adapter.calls == 2
     assert [(r.rule_matches, r.completion_state, r.timed_out_rules) for r in results] == [
         (["Batch"], "complete", None),
         ([], "incomplete", ["Batch"]),

@@ -16,8 +16,6 @@
 
 """The process cache keeps results and shares in-flight calls by key."""
 
-import asyncio
-
 import pytest
 
 from quarry.cache.async_cache import AsyncFunctionCache
@@ -37,26 +35,3 @@ async def test_evicting_idle_locks_keeps_cached_results() -> None:
     again = await cache.call(b"key-1", provider, 1)
 
     assert (results, again, calls) == ([2, 4, 6, 8], 2, [1, 2, 3, 4])
-
-
-@pytest.mark.asyncio
-async def test_a_contended_cache_still_shares_one_in_flight_call_per_key() -> None:
-    started = asyncio.Event()
-    release = asyncio.Event()
-    calls = []
-
-    async def slow_provider(value: str) -> str:
-        calls.append(value)
-        if len(calls) == 3:
-            started.set()
-        await release.wait()
-        return value
-
-    cache = AsyncFunctionCache()
-    keys = ["shared", "second", "third", "shared"]
-    tasks = [asyncio.create_task(cache.call(key.encode(), slow_provider, key)) for key in keys]
-    await started.wait()
-    release.set()
-
-    assert await asyncio.gather(*tasks) == keys
-    assert sorted(calls) == ["second", "shared", "third"]

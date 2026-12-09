@@ -297,7 +297,6 @@ _JOIN_FORM = (
     'message("user", join([c.name for c in messages[-1].tool_calls], "\\n"))'
 )
 _MAP_COMPREHENSION_FORM = "a map comprehension outside join() must produce message values"
-
 _SPAN_FUNCTIONS = frozenset({"_string_spans", "_extract_windows", "outermost", "union"})
 _LEGACY_COMPUTED_CONTENT = (
     "message() content computed with join() is supported only in a version 2 model expression, "
@@ -763,8 +762,10 @@ class _Compiler:
             complete = self._complete_comparison(node)
             if complete is not None:
                 return complete
-        if self._contains_model_call(node) or (
-            self._contains_conditional_value(node) or self._reads_spans(node)
+        if (
+            self._contains_model_call(node)
+            or self._reads_spans(node)
+            or self._contains_conditional_value(node)
         ):
             return self._model_predicate_atom(node, scope)
         # `system_prompt contains/~ X` — a zero-width static content check on the
@@ -1499,8 +1500,10 @@ class _Compiler:
                 left = self.compile_step(node.left, surface, scope)
                 right = self.compile_step(node.right, surface, scope)
                 return T.And(left, right) if op == "and" else T.Or(left, right)
-            if self._contains_model_call(node) or (
-                self._contains_conditional_value(node) or self._reads_spans(node)
+            if (
+                self._contains_model_call(node)
+                or self._reads_spans(node)
+                or self._contains_conditional_value(node)
             ):
                 return self._model_predicate_atom(node, scope, surface, event_bound=True)
             if op == "contains":
@@ -1988,17 +1991,18 @@ class _Compiler:
             )
         except (TypeError, ValueError) as exc:
             raise UnsupportedConstruct(str(exc)) from exc
-        called_parameters = {
-            item.name
-            for item in walk_condition_nodes(node.condition)
-            if isinstance(item, ParameterRef)
+        references = {
+            child.name
+            for child in walk_condition_nodes(node.condition)
+            if isinstance(child, ParameterRef)
         }
+        parameters = tuple(spec for name, spec in self.parameters.items() if name in references)
         nested = compile_core(
             _ComposedCheck(
                 self.rule_name,
                 node.condition,
                 self.strings,
-                tuple(spec for name, spec in self.parameters.items() if name in called_parameters),
+                parameters,
             ),
             response_schemas=self._response_schemas,
             transforms=self._transforms,
@@ -2017,7 +2021,7 @@ class _Compiler:
             default=Cost.PURE,
         )
         if model_expression_requires_model(expression):
-            cost = max(cost, Cost.LLM, key=lambda item: item.rank)
+            cost = max(cost, Cost.LLM, key=lambda candidate: candidate.rank)
         spec = self._intern_atom(
             make_atom(
                 domain=AtomDomain.STATIC if surface is None else AtomDomain.EVENT,
@@ -2393,7 +2397,6 @@ class _Compiler:
             node.collection, scope
         ):
             return self._lower_span_quantifier(node, scope), "bool"
-
         if isinstance(node, FilterComprehension):
             if self.local_call_collection(node.collection):
                 if (node.output_variable or node.variable) != node.variable:

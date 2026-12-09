@@ -73,29 +73,33 @@ adapter-attempt counts:
 }
 ```
 
-The `model` value is the configured public alias, never a provider model name. Records use only
-the generic operations `score`, `classify`, `complete`, and `input_tokens`. The summary does not
-contain prompts, model content, responses, endpoints, credentials, trace data, or pricing.
-Telemetry is diagnostic and never changes a verdict or completion state.
-Window token encoding and token-count requests use `input_tokens`; a window classifier batch
-uses one `classify` attempt per adapter invocation, regardless of the number of windows.
-Model-backed transforms use `complete`; local transforms and span decoders add no attempts.
-Payload preparation consumes the logical model or rule deadline. If preparation exhausts
-that budget, the adapter is not invoked and no physical attempt is charged. Otherwise the
-adapter receives only the time still remaining after preparation.
-An expired requesting rule retains its `QuarryTimeoutError` when shared work reports a timeout.
-Adapter execution and limiter cleanup also consume the logical budget. A successful response
-that finishes after the deadline is rejected before cache admission, while its physical attempt
-remains counted.
+The `model` value is the configured public alias. The operations are `score`, `classify`,
+`complete`, `input_tokens`, and `transform`. Window encoding and token-count requests use
+`input_tokens`. A window classification batch counts as one `classify` attempt per adapter
+invocation, regardless of how many windows it contains. The summary excludes prompts, model
+content, responses, endpoints, credentials, trace data, and pricing. Telemetry is diagnostic
+and leaves the verdict and completion state unchanged.
+
+`ScanResult.batch_size` records the submitted conversation count. It is zero for an empty
+batch and `None` for individual scans and older saved results. CSV match rows retain only the
+matched rule's timing, including its batch average. A result without matches retains the
+complete timing map in its single CSV row.
+
+Payload preparation, adapter execution, and limiter cleanup share the logical call deadline.
+When preparation exhausts the budget, Quarry skips the adapter and charges zero attempts.
+A response that finishes after the deadline is discarded before it can enter the cache. Quarry
+still counts that physical attempt. If shared work reports a timeout after the requesting rule
+or scan deadline has elapsed, Quarry reports the requester's own deadline.
 
 Whole-message rewrites preserve the active rule or scan deadline as the owner of
 their evaluation timer. Expiry raises `QuarryTimeoutError`; an adapter's independent
 timeout remains a transform error while the evaluation timer is still active.
 
 When `fail_on_timeout` raises `QuarryTimeoutError`, `error.scan_result` (also available as
-`error.result`) carries the safe partial timing and model-usage snapshot recorded before the
-exception escaped. File and batch wrappers retain that telemetry in their returned incomplete
-results while preserving their existing failure categories and exception text.
+`error.result`) may carry a partial timing and model-usage snapshot. A timeout during
+clock-feed preflight can occur before a snapshot is attached. File and batch wrappers retain
+available telemetry in their returned incomplete results along with the failure category and
+exception text.
 For a `CompiledPolicy` batch, a timeout on a later item aggregates the completed prefix and the
 current timed-out item once: `scan_time` is their saturated sum, each `rule_timings` value is the
 average across observed items that started that rule, and `model_usage` is the bounded merge in
@@ -103,6 +107,10 @@ input order. An unstarted current item contributes zero.
 
 See [scan telemetry](PLUGIN.md#scan-telemetry) for exact retry, cache, shared-call, cancellation,
 batch, saturation, and CLI/plugin serialization semantics.
+
+Set `logical_reads=True` on scanner or compiled-policy scans to attach optional input-read
+snapshots. See [logical reads](logical-reads.md) for exact coverage unions, requesting-reader
+attribution, host reference token maps, limits and collection-lifetime semantics.
 
 ## Typed scan failures
 
@@ -189,6 +197,11 @@ stage; a later scan execution failure retains its exception-based category.
 
 ## Prepared policies
 
+For a source with imported helpers, pass the entry rule's name with
+`compile_policy(source, entry_rule="Entry")`. Helpers can be in the same source
+or in the configured rule files. The saved policy contains the entry rule's
+compiled checks, including the imported checks.
+
 `compile_policy(source, policy_parameters=...)` creates a reusable `CompiledPolicy`. Supply scan parameters with `policy.scan(conversation, parameters=...)` or its async and batch methods. A prepared policy can report its decision tree and produce versioned bytes:
 
 ```python
@@ -205,6 +218,8 @@ result.raise_for_status()
 ```
 
 Authenticate stored compiled bytes before passing them to the loader. The loader checks the wire version, compiler version, rule requirement, and runtime resource identity; it does not prove arbitrary bytes came from your build. Recompile source after an incompatible version change. Policies with bound text parameters also require the host to manage their evidence key and follow the loader's key requirements.
+
+The loader accepts compiler-24, format-11 policies. The format preserves source-declared resources even when constant folding removes the corresponding expression. The loader preserves the serialized bytes and policy identity of compatible chat-only artifacts that omit flow preflight metadata. Policies that read declared inputs or order input items require that metadata. Recompile earlier policies from their rule source.
 
 See [parameters](parameters.md) for binding and digest behavior. Public result, exception, conversation, and message types are exported from `quarry`; configuration classes live in `quarry.config`.
 

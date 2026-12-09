@@ -43,7 +43,6 @@ import yaml
 from quarry import __version__ as QUARRY_VERSION
 from quarry.cache.async_cache import result_cache
 from quarry.config import QuarryConfig
-from quarry.core.logging import get_app_logger
 from quarry.decision_report import (
     decision_scores,
     path_report,
@@ -51,7 +50,6 @@ from quarry.decision_report import (
     scanner_digests,
     tree_report,
 )
-from quarry.integrations.model_inference import ModelInferenceBackend
 from quarry.integrations.rate_limiter import LLMRateLimiter
 from quarry.integrations.resources import ResourcePreparationError
 from quarry.language import get_language_spec
@@ -106,8 +104,6 @@ def _reportable_conversation(value: dict[str, Any], scanner: DSLScanner) -> dict
         return None
     return value
 
-
-_logger = get_app_logger()
 
 PLUGIN_VERSION = "0.3.0"
 MAX_REFERENCE_QUERY_CHARS = 4_096
@@ -369,25 +365,6 @@ class QuarryPlugin:
         self._model_adapters = (
             None if model_adapters is None else MappingProxyType(dict(model_adapters))
         )
-        if runtime_config is not None:
-            # Report at startup each configured model that cannot get credentials, so the host
-            # learns it before the first scan. Only a rule that uses that model fails to load,
-            # and the other tools keep working.
-            for model_id in sorted(runtime_config.models):
-                try:
-                    adapter_kwargs: dict[str, Any] = (
-                        {"adapters": self._model_adapters}
-                        if self._model_adapters is not None
-                        else {}
-                    )
-                    backend = ModelInferenceBackend(
-                        runtime_config,
-                        models_to_load=[model_id],
-                        **adapter_kwargs,
-                    )
-                    backend.require_credentials([model_id])
-                except ConfigurationError as exc:
-                    _logger.warning(f"{exc}. A rule that uses this model will fail to load.")
         self._runtime_config = runtime_config
         # Use one unpredictable key for this server's tree IDs and policy evidence. A scan
         # must name the same tree returned by quarry_decision_tree for this server instance.
@@ -779,7 +756,7 @@ class QuarryPlugin:
         request_scan_seconds = elapsed_seconds(scan_started)
 
         provenance = results[0]
-        aggregate_usage = merge_model_usage([result.model_usage for result in results])
+        aggregate_usage = merge_model_usage(result.model_usage for result in results)
         response.update(
             {
                 "policy_digest": policy.policy_digest,
@@ -803,6 +780,7 @@ class QuarryPlugin:
                 node_ids=tree.ids,
                 details=verbosity == "full",
                 include_explanations=bool(explain) or verbosity == "full",
+                include_telemetry_details=conversation is not None or verbosity == "full",
             )
             if result.validation_error is not None:
                 report_input = None
@@ -860,6 +838,7 @@ class QuarryPlugin:
         node_ids: Mapping[str | None, str] | None = None,
         details: bool = True,
         include_explanations: bool = True,
+        include_telemetry_details: bool = True,
     ) -> dict[str, Any]:
         """Serialize one fail-closed scan result for either tool mode.
 
@@ -873,14 +852,13 @@ class QuarryPlugin:
         payload: dict[str, Any] = {
             "completion_state": result.completion_state,
             "failures": [failure.to_dict() for failure in result.failures],
-            "timings": {
-                "total_seconds": result.scan_time,
-                "rules": dict(sorted((result.rule_timings or {}).items())),
-            },
-            "model_usage": result.model_usage,
-            "models_called": models_called(result.model_usage),
+            "timings": {"total_seconds": result.scan_time},
             "diagnostics": self._scan_diagnostics(result),
         }
+        if include_telemetry_details:
+            payload["timings"]["rules"] = dict(sorted((result.rule_timings or {}).items()))
+            payload["model_usage"] = result.model_usage
+            payload["models_called"] = models_called(result.model_usage)
         if result.logical_reads is not None:
             payload["logical_reads"] = result.logical_reads
         if result.window_observations is not None:
