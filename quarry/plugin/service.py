@@ -371,6 +371,8 @@ class QuarryPlugin:
         self._model_adapters = (
             None if model_adapters is None else MappingProxyType(dict(model_adapters))
         )
+        # Resolve backends and credentials only for aliases required by a rule.
+        # Unused configuration must not trigger credential discovery or provider setup.
         self._runtime_config = runtime_config
         # Use one unpredictable key for this server's tree IDs and policy evidence. A scan
         # must name the same tree returned by quarry_decision_tree for this server instance.
