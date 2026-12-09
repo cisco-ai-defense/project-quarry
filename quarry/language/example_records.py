@@ -560,6 +560,34 @@ condition:
         backend_required=True,
     ),
     ExampleRecord(
+        id="example:span-inside",
+        rule_text="""rule "Quoted secret"
+strings:
+    $secret = "password"
+    $quote = "\\\"password\\\""
+condition:
+    user_said("password") and
+    any s in $secret.spans(user_messages) where s inside $quote.spans(user_messages)
+""",
+        covered_item_ids=("construct:inside",),
+        matching={"messages": [{"role": "user", "content": 'The secret is "password".'}]},
+        non_matching={"messages": [{"role": "user", "content": "The password is exposed."}]},
+    ),
+    ExampleRecord(
+        id="example:span-lists",
+        rule_text="""rule "Longest suspicious span"
+strings:
+    $short = "ignore"
+    $long = "ignore previous"
+condition:
+    user_said("ignore") and
+    len(outermost(union($short.spans(messages), $long.spans(messages)))) == 1
+""",
+        covered_item_ids=("compiler_form:outermost", "compiler_form:union"),
+        matching={"messages": [{"role": "user", "content": "ignore previous"}]},
+        non_matching={"messages": [{"role": "user", "content": "hello"}]},
+    ),
+    ExampleRecord(
         id="example:operation-input-trim",
         rule_text='rule "Bounded model input" condition: model("guard").classify(trim(messages, 200, from="end", cut_keep="none")) > 0.5',
         covered_item_ids=("compiler_form:trim",),
@@ -601,34 +629,6 @@ condition:
 """,
         covered_item_ids=("compiler_form:messages.transform",),
         backend_required=True,
-    ),
-    ExampleRecord(
-        id="example:span-inside",
-        rule_text="""rule "Quoted secret"
-strings:
-    $secret = "password"
-    $quote = "\\\"password\\\""
-condition:
-    user_said("password") and
-    any s in $secret.spans(user_messages) where s inside $quote.spans(user_messages)
-""",
-        covered_item_ids=("construct:inside",),
-        matching={"messages": [{"role": "user", "content": 'The secret is "password".'}]},
-        non_matching={"messages": [{"role": "user", "content": "The password is exposed."}]},
-    ),
-    ExampleRecord(
-        id="example:span-lists",
-        rule_text="""rule "Longest suspicious span"
-strings:
-    $short = "ignore"
-    $long = "ignore previous"
-condition:
-    user_said("ignore") and
-    len(outermost(union($short.spans(messages), $long.spans(messages)))) == 1
-""",
-        covered_item_ids=("compiler_form:outermost", "compiler_form:union"),
-        matching={"messages": [{"role": "user", "content": "ignore previous"}]},
-        non_matching={"messages": [{"role": "user", "content": "hello"}]},
     ),
     ExampleRecord(
         id="example:model-spans",
