@@ -44,6 +44,15 @@ A public-rule import checks its argument as that rule's messages. Local `as` ali
 
 Only sections read by selected rules are validated. A bad section fails rules that read it while other rules retain their verdicts. An unknown top-level key makes the scan invalid. Each read section and the chat have their own size and nesting limits.
 
+Tool argument strings retain their original text. Rules that only read a tool name or its
+position can evaluate without decoding that string. Named-field readers treat freeform or
+non-object argument text as missing fields. Decoded values that violate limits, such as
+non-finite numbers, fail the rule that reads those fields while unrelated rules keep their
+verdicts. Structural input checks and argument byte limits still apply before evaluation.
+
+
+For declared-input scans, plugin decision paths hash only the rule's selected, validated data. Unread sections do not change `conversation_sha256`; it is null when the selected data cannot be safely hashed.
+
 ## Text spans
 
 Declared content fields support string spans and bounded extraction windows:
@@ -67,17 +76,15 @@ Span searches follow each selected occurrence, including different transformed c
 one source message. Indexed `.content` and `.result` sources retain their owning selection;
 reading message content alone does not decode its tool arguments.
 
-Span collections support `union(first, second)` and `outermost(spans)`. Union removes
-duplicate spans; outermost removes spans contained by another span. With limits enabled,
-each union input and its deduplicated result must fit `max_comprehension_size`. Span
-filters, quantifiers and outermost inputs use the same bound. Exceeding it fails the
-evaluation without truncating results. These operations also honor the scan deadline;
-disabling size limits does not disable that deadline.
+For pattern spans passed to `text.extract()`, Quarry cuts around up to 256 matches
+per pattern in each source text. If a pattern has a 257th match, extraction keeps
+the suffix starting at that match, including when the span list is filtered or
+passed through `outermost()`.
 
-Compiler identity is 26 with compiled-policy format 10. Recompile older artifacts
-from their saved rule sources; current artifacts reload without recompilation.
-
-For declared-input scans, plugin decision paths hash only the rule's selected, validated data. Unread sections do not change `conversation_sha256`; it is null when the selected data cannot be safely hashed.
+A message used on the right of `inside` covers its content. To test tool-argument
+containment, use the tool call itself. Tool calls without text-valued arguments may
+be searched as raw JSON, which can match keys. Counting with `len(spans)` builds a
+collection subject to `max_comprehension_size` when limits are enabled.
 
 ## Timeline and clocks
 
@@ -112,3 +119,7 @@ that read those decoded arguments, with `invalid_input`; independent input, tool
 name-only call rules retain their results. Raw model input preserves the original argument
 text without forcing a decoded-field read. Unreadable senders, calls, or causal links still
 prevent model dispatch.
+
+## Example
+
+[`examples/declared-inputs-memory/`](../examples/declared-inputs-memory/) declares an agent's memory writes and reads, and scans them with field, string, and timeline rules.

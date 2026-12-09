@@ -289,6 +289,74 @@ def test_result_bytes_never_calls_user_sizing_iteration_or_properties() -> None:
     assert _result_bytes(spoofed, 1_000_000) == object.__sizeof__(spoofed)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hashable", [False, True])
+async def test_cache_admits_adapter_results_without_calling_type_hooks(hashable: bool) -> None:
+    hooks: list[str] = []
+
+    class ScoreType(type):
+        def __hash__(cls) -> int:
+            hooks.append("hash")
+            if not hashable:
+                raise TypeError("unhashable score type")
+            return hash(bytes)
+
+        def __eq__(cls, other: object) -> bool:
+            hooks.append("equality")
+            return False
+
+        @property
+        def __mro__(cls):
+            hooks.append("MRO")
+            return ()
+
+        @property
+        def __dict__(cls):  # ty: ignore[override-of-final-variable]
+            hooks.append("class namespace")
+            return {}
+
+    @dataclass(slots=True)
+    class ScoreFields:
+        payload: bytes
+
+    class Score(ScoreFields, metaclass=ScoreType):
+        __slots__ = ()
+
+    score = Score(b"synthetic score")
+    calls = 0
+
+    async def adapter() -> Score:
+        nonlocal calls
+        calls += 1
+        return score
+
+    cache = AsyncFunctionCache.expiring(max_entries=10, ttl_seconds=60, max_bytes=1_000)
+    assert await cache.call(b"score", adapter) is score
+    assert await cache.call(b"score", adapter) is score
+
+    assert calls == 1
+    assert hooks == []
+    assert _result_bytes(score, 1_000) == object.__sizeof__(score) + sys.getsizeof(score.payload)
+
+
+def test_result_bytes_ignores_custom_keys_in_class_metadata() -> None:
+    comparisons: list[str] = []
+
+    class MetadataKey(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other: object) -> bool:
+            comparisons.append(self)
+            return super().__eq__(other)
+
+    namespace: dict[str, object] = {MetadataKey("__dataclass_fields__"): {}}
+    score = type("Score", (), namespace)()
+    comparisons.clear()
+
+    assert _result_bytes(score, 1_000) == object.__sizeof__(score)
+    assert comparisons == []
+
+
 def test_result_byte_accounting_fails_safe_when_graph_work_is_excessive(monkeypatch) -> None:
     monkeypatch.setattr(async_cache_module, "_RESULT_GRAPH_MAX_REFERENCES", 3)
 
