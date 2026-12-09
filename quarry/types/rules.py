@@ -149,7 +149,13 @@ class ScanResult:
         missing = (
             field_names
             - set(state)
-            - {"model_usage", "rule_timings", "batch_size", "logical_reads"}
+            - {
+                "model_usage",
+                "rule_timings",
+                "batch_size",
+                "logical_reads",
+                "window_observations",
+            }
         )
         if missing:
             raise ValueError("ScanResult pickle state is missing required fields")
@@ -164,6 +170,8 @@ class ScanResult:
             object.__setattr__(self, "batch_size", None)
         if "logical_reads" not in state:
             object.__setattr__(self, "logical_reads", None)
+        if "window_observations" not in state:
+            object.__setattr__(self, "window_observations", None)
 
     @property
     def failures(self) -> tuple[ScanFailure, ...]:
