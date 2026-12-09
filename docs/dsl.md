@@ -55,6 +55,20 @@ Each use of an inlined alias counts toward the compile-work budget and the
 100,000-condition-node alias expansion limit.
 Recompile saved policies from their rule source after this compiler-version change.
 
+Rendered conditions preserve operator precedence, nested alias groups, Unicode scalar values,
+regex spelling, comprehensions and public span/extraction syntax. The compiler and plugin use
+the same grammar-faithful labels. Pattern blocks omit parentheses that their grammar cannot
+parse, and linked-call diagnostics retain qualified callee string names.
+Function-call extraction keeps its function spelling for message selections and aliases,
+whose `.extract(...)` method has a different parsed operation. Explicit trailing `null`
+defaults use positional spelling so rendering retains every authored AST argument.
+
+A message selection or composed value cannot serve as a Boolean verdict, including in a
+constant-folded branch. Pass it to a condition-producing operation or compare a scalar result.
+For a trailing value absorbed into an `any ... where ...` or `all ... where ...` body, the
+compiler gives bounded guidance on where to add parentheses. These diagnostics respect local
+shadowing and analyze shared expression graphs within fixed work and depth bounds.
+
 ```text
 rule "Repeated shell requests"
 condition:

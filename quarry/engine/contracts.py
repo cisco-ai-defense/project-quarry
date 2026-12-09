@@ -58,7 +58,8 @@ if TYPE_CHECKING:
 # requirements so declaration order cannot substitute for an explicit timeline.
 # Compiler-22 preserves nested alias scope and source-declared resource admission
 # in saved policies after their executable conditions are constant-folded.
-COMPILER_VERSION = "compiler-22"
+# Compiler-23 preserves extraction operation kinds and explicit default bounds in labels.
+COMPILER_VERSION = "compiler-23"
 
 
 @dataclass(frozen=True, slots=True)
