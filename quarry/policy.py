@@ -33,6 +33,7 @@ from quarry.decision_report import conversation_sha256, explores, scanner_digest
 from quarry.engine.contracts import CompiledRuleArtifact
 from quarry.input_registry import InputRegistry
 from quarry.inputs import InputAdapter, adapter_fingerprints
+from quarry.integrations.message_ranges import gather_split_tasks
 from quarry.language.runtime import surface_names
 from quarry.safety.limits import SafetyLimits, json_size
 from quarry.safety.timer import (
@@ -43,7 +44,7 @@ from quarry.safety.timer import (
     scan_deadline,
 )
 from quarry.safety.validator import _validate_json_tree, _validate_raw_json_container_types
-from quarry.scanner import DSLScanner
+from quarry.scanner import DSLScanner, _DeferredEvidence
 from quarry.telemetry import add_durations, empty_model_usage, merge_model_usage
 from quarry.types.exceptions import ConversationValidationError
 from quarry.types.parameters import (
@@ -435,82 +436,92 @@ class CompiledPolicy:
         results: list[ScanResult] = []
         # The shared batch deadline covers verdicts. Evidence finishers run afterwards with
         # one bounded time and model-call budget per conversation.
-        finishers: list[tuple[int, Any]] = []
-        with scan_deadline(deadline_seconds, "Policy batch deadline exceeded"):
-            for index, conversation in enumerate(conversations):
-                remaining = remaining_evaluation_time()
-                if remaining is not None and remaining <= 0:
-                    if self._scanner.limits.fail_on_timeout:
-                        try:
-                            raise_if_evaluation_expired()
-                        except QuarryTimeoutError as error:
-                            error.with_scan_result(
-                                self._aggregate_timeout_result(
-                                    results,
-                                    self._timeout_result(),
+        finishers: list[tuple[int, _DeferredEvidence]] = []
+        deferred: list[_DeferredEvidence] = []
+        try:
+            with scan_deadline(deadline_seconds, "Policy batch deadline exceeded"):
+                for index, conversation in enumerate(conversations):
+                    remaining = remaining_evaluation_time()
+                    if remaining is not None and remaining <= 0:
+                        if self._scanner.limits.fail_on_timeout:
+                            try:
+                                raise_if_evaluation_expired()
+                            except QuarryTimeoutError as error:
+                                error.with_scan_result(
+                                    self._aggregate_timeout_result(
+                                        results,
+                                        self._timeout_result(),
+                                    )
                                 )
-                            )
-                            raise
-                    results.extend(self._timeout_result() for _ in range(index, len(conversations)))
-                    break
-                deferred: list = []
-                try:
-                    result = await self._scanner._scan_data_with_parameters_async(
-                        conversation,
-                        effective,
-                        enable_explain=explain,
-                        record_traces=record_traces,
-                        rules_subset={self._rule_name},
-                        decision_paths=decision_paths,
-                        explore_selector=(
-                            (
-                                lambda value: _sampled(
-                                    value,
-                                    self._scanner.compiled_rules[self._rule_name].read_surfaces,
-                                    self._adapter_hashes,
-                                    self._scanner.compiled_rules[
-                                        self._rule_name
-                                    ].orders_input_items,
-                                    explore_rate,
-                                    self._scanner.limits,
-                                    self._scanner.input_registry,
+                                raise
+                        results.extend(
+                            self._timeout_result() for _ in range(index, len(conversations))
+                        )
+                        break
+                    first_deferred = len(deferred)
+                    try:
+                        result = await self._scanner._scan_data_with_parameters_async(
+                            conversation,
+                            effective,
+                            enable_explain=explain,
+                            record_traces=record_traces,
+                            rules_subset={self._rule_name},
+                            decision_paths=decision_paths,
+                            explore_selector=(
+                                (
+                                    lambda value: _sampled(
+                                        value,
+                                        self._scanner.compiled_rules[self._rule_name].read_surfaces,
+                                        self._adapter_hashes,
+                                        self._scanner.compiled_rules[
+                                            self._rule_name
+                                        ].orders_input_items,
+                                        explore_rate,
+                                        self._scanner.limits,
+                                        self._scanner.input_registry,
+                                    )
                                 )
-                            )
-                            if explore_rate > 0
-                            else None
-                        ),
-                        deferred_evidence=deferred,
-                    )
-                except QuarryTimeoutError as error:
-                    current = error.scan_result or self._timeout_result()
-                    error.with_scan_result(self._aggregate_timeout_result(results, current))
-                    raise
-                remaining = remaining_evaluation_time()
-                if remaining is not None and remaining <= 0:
-                    timed_out = self._timeout_result(result)
-                    if self._scanner.limits.fail_on_timeout:
-                        try:
-                            raise_if_evaluation_expired()
-                        except QuarryTimeoutError as error:
-                            error.with_scan_result(
-                                self._aggregate_timeout_result(results, timed_out)
-                            )
-                            raise
-                    results.append(timed_out)
-                    results.extend(
-                        self._timeout_result() for _ in range(index + 1, len(conversations))
-                    )
-                    break
-                finishers.extend((index, finish) for finish in deferred)
-                results.append(result)
-        limits = self._scanner.limits
+                                if explore_rate > 0
+                                else None
+                            ),
+                            deferred_evidence=deferred,
+                        )
+                    except QuarryTimeoutError as error:
+                        current = error.scan_result or self._timeout_result()
+                        error.with_scan_result(self._aggregate_timeout_result(results, current))
+                        raise
+                    remaining = remaining_evaluation_time()
+                    if remaining is not None and remaining <= 0:
+                        timed_out = self._timeout_result(result)
+                        if self._scanner.limits.fail_on_timeout:
+                            try:
+                                raise_if_evaluation_expired()
+                            except QuarryTimeoutError as error:
+                                error.with_scan_result(
+                                    self._aggregate_timeout_result(results, timed_out)
+                                )
+                                raise
+                        results.append(timed_out)
+                        results.extend(
+                            self._timeout_result() for _ in range(index + 1, len(conversations))
+                        )
+                        break
+                    finishers.extend((index, finish) for finish in deferred[first_deferred:])
+                    results.append(result)
+            limits = self._scanner.limits
 
-        async def finish_one(index: int, finish) -> None:
-            with evidence_deadline(limits.explore_timeout):
-                results[index] = await finish(results[index])
+            async def finish_one(index: int, finish: _DeferredEvidence) -> None:
+                with evidence_deadline(limits.explore_timeout):
+                    results[index] = await finish(results[index])
 
-        await asyncio.gather(*(finish_one(index, finish) for index, finish in finishers))
-        return [self._attach_provenance(result, digest, evidence) for result in results]
+            await gather_split_tasks(finish_one(index, finish) for index, finish in finishers)
+            return [self._attach_provenance(result, digest, evidence) for result in results]
+        finally:
+            # Also release a finisher produced just before a timeout or failure.
+            for finish in deferred:
+                finish.close()
+            deferred.clear()
+            finishers.clear()
 
     def _timeout_result(self, result: ScanResult | None = None) -> ScanResult:
         """Represent a timed-out item while retaining its already observed telemetry."""

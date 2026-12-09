@@ -51,6 +51,7 @@ from quarry.engine.atoms import (
     ModelExpression,
     StringSemantics,
     make_atom,
+    model_expression_requires_model,
     validate_constructed_message_graph,
     validate_model_expression,
     validate_transform_expression_graph,
@@ -1955,6 +1956,17 @@ class _Compiler:
                 f"`{render_condition(node.collection)}` is {value_type}, which a rule cannot "
                 "read as its conversation. Write messages, such as a filter of `messages`"
             )
+        try:
+            validate_model_expression(expression)
+            validate_constructed_message_graph(expression)
+            validate_transform_expression_graph(
+                expression,
+                maximum=MAX_TRANSFORM_CHAIN,
+                validate_plan=ContentTransform.from_canonical_json,
+                validate_reference=adapter_transform_reference_parts,
+            )
+        except (TypeError, ValueError) as exc:
+            raise UnsupportedConstruct(str(exc)) from exc
         references = {
             child.name
             for child in walk_condition_nodes(node.condition)
@@ -1969,6 +1981,7 @@ class _Compiler:
                 parameters,
             ),
             response_schemas=self._response_schemas,
+            transforms=self._transforms,
         )
         if not nested.ok:
             raise UnsupportedConstruct(
@@ -1983,8 +1996,8 @@ class _Compiler:
             key=lambda item: item.rank,
             default=Cost.PURE,
         )
-        if expression.kind in {"model_call", "transform"}:
-            cost = Cost.LLM
+        if model_expression_requires_model(expression):
+            cost = max(cost, Cost.LLM, key=lambda candidate: candidate.rank)
         spec = self._intern_atom(
             make_atom(
                 domain=AtomDomain.STATIC if surface is None else AtomDomain.EVENT,

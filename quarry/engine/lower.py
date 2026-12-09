@@ -42,6 +42,8 @@ from quarry.engine.budget import (
     charge,
     spending,
 )
+from quarry.engine.budget import check as check_budget
+from quarry.engine.budget import current as current_work_budget
 from quarry.engine.captures import CaptureBind, CapturePlan, CaptureTest, ElementPlan
 from quarry.engine.contracts import (
     COMPILER_VERSION,
@@ -1361,19 +1363,33 @@ def compile_core(
     ``decompose`` compiles each operand of the rule's root ``and``/``or``/``not`` as a check
     of its own, so the artifact carries the rule's decision tree (``quarry.engine.decision``).
     A rule that fails that way at a construction limit is compiled whole, with a fresh
-    budget, before any candidate retry, so a compile does at most three times ``max_work``."""
+    budget, before any candidate retry, so a compile does at most three times ``max_work``.
+    Called rules share their enclosing attempt's budget, including any retries."""
+
+    parent_budget = current_work_budget.get()
+
+    def attempt_budget() -> WorkBudget:
+        return parent_budget if parent_budget is not None else WorkBudget(max_work)
+
     result, limited, candidates = _compile(
-        rule, WorkBudget(max_work), None, decompose, response_schemas, transforms
+        rule, attempt_budget(), None, decompose, response_schemas, transforms
     )
+    if parent_budget is not None:
+        # Propagate exhaustion so only the root can grant a fresh attempt.
+        parent_budget.check()
     if limited and decompose:
         result, limited, candidates = _compile(
-            rule, WorkBudget(max_work), None, False, response_schemas, transforms
+            rule, attempt_budget(), None, False, response_schemas, transforms
         )
+        if parent_budget is not None:
+            parent_budget.check()
     if not limited:
         return result
-    retries = WorkBudget(max_work)
+    retries = attempt_budget()
     for var in candidates:
         retry, _, _ = _compile(rule, retries, var, False, response_schemas, transforms)
+        if parent_budget is not None:
+            parent_budget.check()
         if retry.ok:
             return retry
     return result
@@ -1530,6 +1546,7 @@ def _attempt(
         return CompileResult(c.rule_name, None, c.diagnostics), True, retry
 
     try:
+        check_budget()
         c.reject_unsupported_input_state_functions(condition)
         c.reject_unsupported_input_state_functions(getattr(rule, "collect", None))
         reject_unguarded_refusal_reads(condition)
@@ -1653,6 +1670,7 @@ def _attempt(
         notes.append(f"value capture `{capture_plan.var}` (run DFA per candidate value)")
     tool_body_atoms = {a for plan in c.tool_quantifiers.values() for a in T.atoms_of(plan.body)}
     closed_atoms = {a for plan in closed_conditions.values() for a in plan.dfa.atoms}
+    retained_atoms = set(dfa.atoms) | tool_body_atoms | closed_atoms
     # A candidate or captured value is run once per binding, so its proof keeps the whole
     # domain of a negated event check.
     full_trace_proof = _needs_full_trace_proof(
@@ -1667,7 +1685,7 @@ def _attempt(
             },
         },
     )
-    node_atom_ids = c.final_node_atom_ids(set(dfa.atoms) | tool_body_atoms | closed_atoms)
+    node_atom_ids = c.final_node_atom_ids(retained_atoms)
     assert lowerer is not None
     flow_requirements = _flow_requirements(c, flow_probes, node_atom_ids, lowerer)
     if any(_live(c, source, node_atom_ids) for source in ordering_sources):
@@ -1705,7 +1723,9 @@ def _attempt(
         collect_plan=collect_plan,
         tool_quantifiers=c.tool_quantifiers,
         closed_conditions=closed_conditions,
-        split_checks=c.split_checks,
+        split_checks={
+            atom_id: check for atom_id, check in c.split_checks.items() if atom_id in retained_atoms
+        },
         full_trace_proof=full_trace_proof,
         decision_tree=decision_tree,
     )
