@@ -9,6 +9,7 @@ import weakref
 from types import SimpleNamespace
 
 import pytest
+from pydantic import TypeAdapter
 
 from quarry import load_compiled_policy
 from quarry.engine.atoms import ModelExpression
@@ -19,6 +20,7 @@ from quarry.integrations.model_usage import model_call_budget
 from quarry.integrations.read_coverage import ReadCoverage
 from quarry.integrations.read_operations import current_model_read
 from quarry.integrations.read_usage import ReadUsageLimits, model_read_usage
+from quarry.plugin.contracts import ModelUsageSummary
 from quarry.types.adapter_transforms import TransformCacheIdentity, adapter_transform_reference
 from quarry.types.exceptions import LLMError
 from quarry.types.messages import Messages
@@ -84,10 +86,10 @@ def test_model_expression_transform_chain_preserves_requesting_rule_and_provider
         result = policy.scan({"messages": [{"role": "user", "content": "same"}]})
     assert result.is_complete and result.rule_matches == ["R"]
     assert len(adapter.parts) == len(adapter.inputs) == 1
-    assert result.model_usage == {
+    assert TypeAdapter(ModelUsageSummary).validate_python(result.model_usage) == {
         "calls": 2,
         "records": [
-            {"model": "extractor", "operation": "complete", "calls": 1},
+            {"model": "extractor", "operation": "transform", "calls": 1},
             {"model": "judge", "operation": "classify", "calls": 1},
         ],
         "truncated": False,
