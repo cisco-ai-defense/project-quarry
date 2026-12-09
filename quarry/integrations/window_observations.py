@@ -311,7 +311,7 @@ class _WindowObservationStore:
                 "window_count": frame["window_count"],
                 "source_characters": dict(frame["source_characters"]),
                 "covered_tokens": dict(frame["covered_tokens"]),
-                "cached": frame["cached"],
+                "cached": frame["cached"] if event.outcome in ("succeeded", "not_sent") else None,
                 "state": state,
                 "probabilities": vectors,
                 "probability_states": states,

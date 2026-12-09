@@ -44,25 +44,21 @@ chain. For example, `pi(note) and (memory.notes[0] as note)` passes the selected
 `pi`. When an alias shadows a name already in scope, earlier clauses and alias
 initializers retain that name's original meaning: `len(messages) > 1 and
 (user_messages as messages) and len(messages) == 1` still tests the complete
-conversation first. Comprehension variables and called-rule bodies retain their own
-bindings. Forward references do not escape an `or` branch or a nested alias scope.
+conversation first. A parenthesized `and` on the right has its own alias scope. Its
+initializer can read an outer alias of the same name, and its new binding stays
+within that group. Comprehension variables and called-rule bodies retain their own
+bindings. Forward references stay within their conjunction and do not cross an `or` branch.
+
+Quarry validates every clause during compilation, including clauses after `false`.
+Runtime short-circuiting still skips calls and inputs that cannot affect a verdict.
+Each use of an inlined alias counts toward the compile-work budget and the
+100,000-condition-node alias expansion limit.
 Recompile saved policies from their rule source after this compiler-version change.
-
-Compiled-policy format 10 also retains declared resource requirements when constant folding removes an
-expression. Reload validates the same model configuration and capabilities as source
-compilation, without dispatching a model for an expression skipped at runtime.
-
-Every clause is validated when a rule loads, including clauses after `false`. Runtime
-short-circuiting still skips model inputs and calls that cannot affect the verdict.
-
-Alias expansion is limited to 100,000 condition-node occurrences per rule and shares the
-rule's compile-work budget. Reusing a value counts each occurrence. Exceeding either limit
-rejects the rule before another expansion.
 
 Rendered conditions preserve operator precedence, nested alias groups, Unicode scalar values,
 regex spelling, comprehensions and public span/extraction syntax. The compiler and plugin use
 the same grammar-faithful labels. Pattern blocks omit parentheses that their grammar cannot
-parse; linked-call diagnostics retain qualified callee string names.
+parse, and linked-call diagnostics retain qualified callee string names.
 Function-call extraction keeps its function spelling for message selections and aliases,
 whose `.extract(...)` method has a different parsed operation. Explicit trailing `null`
 defaults use positional spelling so rendering retains every authored AST argument.
@@ -70,13 +66,8 @@ defaults use positional spelling so rendering retains every authored AST argumen
 A message selection or composed value cannot serve as a Boolean verdict, including in a
 constant-folded branch. Pass it to a condition-producing operation or compare a scalar result.
 For a trailing value absorbed into an `any ... where ...` or `all ... where ...` body, the
-compiler gives bounded parenthesis guidance. These diagnostics respect local shadowing and
-analyze shared expression graphs within fixed work and depth bounds.
-
-Compiler 27 corrects stored extraction labels and explicit default-bound spelling while
-retaining executable-array normalization and load-time composition diagnostics.
-Serialized format 10 is unchanged. Recompile saved compiler-26 and earlier
-policies from their original rule source before loading them with this compiler.
+compiler gives bounded guidance on where to add parentheses. These diagnostics respect local
+shadowing and analyze shared expression graphs within fixed work and depth bounds.
 
 ```text
 rule "Repeated shell requests"

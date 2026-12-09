@@ -494,3 +494,36 @@ def test_external_dispatch_retains_the_actual_alias_call_budget(tmp_path):
     assert adapter.calls == result.model_usage["calls"] == 1
     assert "model-call limit" in result.evaluation_errors["Read"]
     assert result.evaluation_error_categories["Read"] == "model"
+
+
+@pytest.mark.parametrize("restored", [False, True])
+@pytest.mark.parametrize("with_spans", [False, True])
+@pytest.mark.parametrize(
+    "condition",
+    [
+        'model_score("reader", user_messages[0].content, 0) > 0.5',
+        'model_scan("reader", user_messages[0].content, 0.5, 0)',
+    ],
+)
+def test_legacy_explicit_class_index_does_not_need_classify_config(
+    tmp_path, restored, with_spans, condition
+):
+    class Both(ExternalOnly):
+        async def classify_messages(self, config, messages, tools, *, timeout=None):
+            return SimpleNamespace(chunks=[SimpleNamespace(probabilities=[0.9])])
+
+    source = f'rule "Read" condition: {condition}'
+    if with_spans:
+        source += ' collect: [s for s in model("reader").spans(messages, 0.5) if true]'
+    compiled, adapter = policy(tmp_path, Both(), source, restored=restored)
+    result = compiled.scan(DATA)
+
+    assert result.is_complete, result.evaluation_errors
+    assert result.rule_matches == ["Read"]
+    assert adapter.calls == int(with_spans)
+
+
+def test_typed_classify_still_requires_a_configured_head(tmp_path):
+    source = 'rule "Read" condition: model("reader").classify(messages) > 0.5'
+    with pytest.raises(RuntimeError, match="require classify configuration"):
+        policy(tmp_path, source=source)

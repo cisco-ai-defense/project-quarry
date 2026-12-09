@@ -425,6 +425,7 @@ async def test_cancelled_starter_does_not_claim_live_rule_ownership_for_a_surviv
         Draft202012Validator(window_observation_report_schema()).validate(report)
         rows = {r["rule"]: r for r in report["rows"]}
         assert rows["Starter"]["state"] == "cancelled"
+        assert rows["Starter"]["cached"] is None
         assert rows["Starter"]["probabilities"] is None
         assert rows["Waiter"]["state"] == "measured" and rows["Waiter"]["cached"] is True
         assert rows["Waiter"]["probabilities"] == [[0.3, 0.2], [0.8, 0.2], [0.8, 0.2]]
@@ -591,4 +592,5 @@ async def test_same_cut_and_reply_keep_distinct_read_outcomes(
     assert rows["succeeded"]["probabilities"] is not None
     assert rows[failure]["state"] == failure
     assert rows[failure]["probabilities"] is None
+    assert rows[failure]["cached"] is None
     assert len(adapter.requests) == (2 if failed_first and failure == "failed" else 1)

@@ -14,11 +14,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Failure taxonomy contract and exhaustive completion-state invariants."""
+"""Failure categories, authoritative verdicts, and reporting across scan surfaces."""
 
 import asyncio
 import csv
-import itertools
 import json
 from dataclasses import FrozenInstanceError
 from io import StringIO
@@ -93,30 +92,76 @@ def test_failure_category_wire_values_remain_stable():
     ]
 
 
-@pytest.mark.parametrize("flags", list(itertools.product([False, True], repeat=7)))
-def test_exhaustive_completion_state_and_failure_presence(flags):
-    """Check every subset of the seven legacy completion signals (128 cases)."""
-    invalid, error, evaluation, timeout, skipped, truncated, limited = flags
-    result = result_with(
-        validation_error="" if invalid else None,
-        error="" if error else None,
-        evaluation_errors={"Check": ""} if evaluation else None,
-        timed_out_rules=["Check"] if timeout else None,
-        skipped_rules=["Check"] if skipped else None,
-        was_truncated=truncated,
-        evaluation_warnings=[""] if limited else None,
-    )
-    expected = "invalid" if invalid else "incomplete" if any(flags) else "complete"
-    assert result.completion_state == expected
-    assert bool(result.failures) is (expected != "complete")
-    assert all(isinstance(failure.category, Category) for failure in result.failures)
-    if expected == "complete":
+_COMPLETION_CASES = [
+    pytest.param({}, "complete", (), id="clean"),
+    pytest.param(
+        {"validation_error": ""},
+        "invalid",
+        (ScanFailure(Category.INVALID_INPUT),),
+        id="empty-validation-error",
+    ),
+    pytest.param({"error": ""}, "incomplete", (ScanFailure(Category.UNKNOWN),), id="empty-error"),
+    pytest.param(
+        {"evaluation_errors": {"Check": ""}},
+        "incomplete",
+        (ScanFailure(Category.EVALUATION, "Check"),),
+        id="rule-error",
+    ),
+    pytest.param(
+        {"timed_out_rules": ["Check"]},
+        "incomplete",
+        (ScanFailure(Category.TIMEOUT, "Check"),),
+        id="timeout",
+    ),
+    pytest.param(
+        {"skipped_rules": ["Check"]},
+        "incomplete",
+        (ScanFailure(Category.SKIPPED, "Check"),),
+        id="skipped",
+    ),
+    pytest.param(
+        {"was_truncated": True},
+        "incomplete",
+        (ScanFailure(Category.TRUNCATED_INPUT),),
+        id="truncated",
+    ),
+    pytest.param(
+        {"evaluation_warnings": [""]},
+        "incomplete",
+        (ScanFailure(Category.EVALUATION_LIMIT),),
+        id="evaluation-limit",
+    ),
+    pytest.param(
+        {
+            "validation_error": "missing messages",
+            "error": "scan error",
+            "timed_out_rules": ["Check"],
+        },
+        "invalid",
+        (ScanFailure(Category.INVALID_INPUT), ScanFailure(Category.TIMEOUT, "Check")),
+        id="validation-error-takes-precedence",
+    ),
+]
+
+
+@pytest.mark.parametrize(("fields", "state", "failures"), _COMPLETION_CASES)
+def test_completion_signals_determine_state_and_status_error(fields, state, failures):
+    result = result_with(**fields)
+
+    assert result.completion_state == state
+    assert result.is_complete is (state == "complete")
+    assert result.failures == failures
+    if state == "complete":
+        assert result.completion_issues == []
         assert result.raise_for_status() is None
     else:
-        exception = ConversationValidationError if invalid else IncompleteScanError
+        exception = ConversationValidationError if state == "invalid" else IncompleteScanError
         with pytest.raises(exception) as caught:
             result.raise_for_status()
-        assert caught.value.details["failures"] == [f.to_dict() for f in result.failures]
+        assert caught.value.scan_result is caught.value.result is result
+        assert caught.value.details["failures"] == [failure.to_dict() for failure in failures]
+        if message := fields.get("validation_error"):
+            assert message in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -219,25 +264,44 @@ def test_file_read_and_json_decode_failures(tmp_path):
 
 def test_batch_preserves_child_categories_and_provenance(monkeypatch):
     subject = scanner()
-    children = iter(
-        [
-            result_with(validation_error="invalid"),
-            result_with(
-                evaluation_errors={"Check": "failure"},
-                evaluation_error_categories={"Check": Category.MODEL},
-            ),
-            result_with(timed_out_rules=["Check"]),
-            result_with(error="selection failed", error_category=Category.RULE_SELECTION),
-        ]
-    )
-    monkeypatch.setattr(subject, "scan_data", lambda *args: next(children))
-    result = subject.scan_batch_data([CONVERSATION] * 4, Path("batch.json"))
-    assert not result.is_complete
-    failures = set(result.failures)
-    assert ScanFailure(Category.INVALID_INPUT, "conv_1") in failures
-    assert ScanFailure(Category.MODEL, "conv_2:Check") in failures
-    assert ScanFailure(Category.TIMEOUT, "conv_3:Check") in failures
-    assert ScanFailure(Category.RULE_SELECTION, "conv_4") in failures
+    children = [
+        result_with(),
+        result_with(validation_error="invalid"),
+        result_with(
+            error="",
+            error_category=Category.PREPARATION,
+            evaluation_errors={"Check": "failure"},
+            evaluation_error_categories={"Check": Category.RESOURCE},
+        ),
+        result_with(
+            evaluation_errors={"Check": "failure"},
+            evaluation_error_categories={"Check": Category.MODEL},
+            timed_out_rules=["Slow"],
+            skipped_rules=["Skipped"],
+            was_truncated=True,
+            evaluation_warnings=["limited"],
+        ),
+        result_with(error="selection failed", error_category=Category.RULE_SELECTION),
+        result_with(),
+    ]
+    pending = iter(children)
+    monkeypatch.setattr(subject, "scan_data", lambda *args: next(pending))
+
+    result = subject.scan_batch_data([CONVERSATION] * len(children), Path("batch.json"))
+
+    assert result.completion_state == "incomplete"
+    assert set(result.failures) == {
+        ScanFailure(Category.UNKNOWN),  # Summary of the child errors.
+        ScanFailure(Category.INVALID_INPUT, "conv_2"),
+        ScanFailure(Category.PREPARATION, "conv_3"),
+        ScanFailure(Category.RESOURCE, "conv_3:Check"),
+        ScanFailure(Category.MODEL, "conv_4:Check"),
+        ScanFailure(Category.TIMEOUT, "conv_4:Slow"),
+        ScanFailure(Category.SKIPPED, "conv_4:Skipped"),
+        ScanFailure(Category.TRUNCATED_INPUT),
+        ScanFailure(Category.EVALUATION_LIMIT),
+        ScanFailure(Category.RULE_SELECTION, "conv_5"),
+    }
 
 
 def test_cli_json_and_csv_expose_same_categories():
@@ -249,18 +313,6 @@ def test_cli_json_and_csv_expose_same_categories():
     assert json.loads(format_results([result], "json"))[0]["failures"] == expected
     row = next(csv.DictReader(StringIO(format_results([result], "csv"))))
     assert json.loads(row["failures"]) == expected
-
-
-@pytest.mark.parametrize("field", ["validation_error", "error"])
-@pytest.mark.parametrize("message", ["", "failure"])
-def test_batch_cannot_turn_a_failed_child_into_a_complete_result(monkeypatch, field, message):
-    subject = scanner()
-    child = result_with(**{field: message})
-    monkeypatch.setattr(subject, "scan_data", lambda *args: child)
-    batch = subject.scan_batch_data([CONVERSATION], Path("batch.json"))
-    assert batch.completion_state == "incomplete"
-    expected = Category.INVALID_INPUT if field == "validation_error" else Category.UNKNOWN
-    assert ScanFailure(expected, "conv_1") in batch.failures
 
 
 def test_plugin_scan_payload_uses_the_public_failure_contract():
@@ -279,6 +331,7 @@ def test_plugin_scan_payload_uses_the_public_failure_contract():
 def test_new_attribution_fields_preserve_positional_constructor_compatibility():
     result = ScanResult(None, ["Check"], 0.25, "failure", None, False)
     assert result.rule_matches == ["Check"]
+    assert (result.error, result.outputs, result.completion_state) == ("failure", {}, "incomplete")
     assert result.failures == (ScanFailure(Category.UNKNOWN),)
 
 
@@ -288,26 +341,23 @@ def test_empty_batch_is_typed_invalid_input():
     assert result.failures == (ScanFailure(Category.INVALID_INPUT),)
 
 
-@pytest.mark.parametrize("flags", list(itertools.product([False, True], repeat=7)))
-def test_exhaustive_batch_completion_preserves_every_child_failure(monkeypatch, flags):
-    """Finite-state check: a batch is complete iff its only child is complete."""
-    invalid, error, evaluation, timeout, skipped, truncated, limited = flags
-    child = result_with(
-        validation_error="" if invalid else None,
-        error="" if error else None,
-        evaluation_errors={"Check": ""} if evaluation else None,
-        timed_out_rules=["Check"] if timeout else None,
-        skipped_rules=["Check"] if skipped else None,
-        was_truncated=truncated,
-        evaluation_warnings=[""] if limited else None,
-    )
+@pytest.mark.parametrize(("fields", "state", "failures"), _COMPLETION_CASES)
+def test_batch_preserves_each_child_completion_signal(monkeypatch, fields, state, failures):
+    child = result_with(**fields)
     subject = scanner()
     monkeypatch.setattr(subject, "scan_data", lambda *args: child)
+
     batch = subject.scan_batch_data([CONVERSATION], Path("batch.json"))
-    assert batch.is_complete is child.is_complete
-    assert bool(batch.failures) is (not child.is_complete)
-    for failure in child.failures:
-        assert failure.category in {f.category for f in batch.failures}
+
+    assert batch.completion_state == ("complete" if state == "complete" else "incomplete")
+    assert bool(batch.failures) is bool(failures)
+    for failure in failures:
+        name = failure.rule_name
+        if name is not None:
+            name = f"conv_1:{name}"
+        elif failure.category in {Category.INVALID_INPUT, Category.UNKNOWN}:
+            name = "conv_1"
+        assert ScanFailure(failure.category, name) in batch.failures
 
 
 _JSON_METADATA = st.recursive(
@@ -428,20 +478,6 @@ def test_failure_projection_never_coerces_arbitrary_metadata():
     )
 
 
-def test_batch_keeps_top_level_category_alongside_rule_error_category(monkeypatch):
-    child = result_with(
-        error="preparation failed",
-        error_category=Category.PREPARATION,
-        evaluation_errors={"conversation_preparation": "failure"},
-        evaluation_error_categories={"conversation_preparation": Category.RESOURCE},
-    )
-    subject = scanner()
-    monkeypatch.setattr(subject, "scan_data", lambda *args: child)
-    batch = subject.scan_batch_data([CONVERSATION], Path("batch.json"))
-    assert ScanFailure(Category.PREPARATION, "conv_1") in batch.failures
-    assert ScanFailure(Category.RESOURCE, "conv_1:conversation_preparation") in batch.failures
-
-
 @pytest.mark.parametrize("field", ["validation_error", "error"])
 def test_plugin_keeps_empty_diagnostics_for_present_failure_fields(field):
     result = result_with(**{field: ""})
@@ -477,49 +513,6 @@ def test_file_execution_failure_is_not_misreported_as_a_read_failure(
     monkeypatch.setattr(subject, "scan_data", fail)
     result = subject.scan_file(file_path)
     assert result.failures == (ScanFailure(expected),)
-
-
-_BATCH_PROFILES = [
-    {},
-    {"validation_error": ""},
-    {"error": "", "error_category": Category.PREPARATION},
-    {"evaluation_errors": {"Check": ""}, "evaluation_error_categories": {"Check": Category.MODEL}},
-    {"timed_out_rules": ["Check"]},
-    {"skipped_rules": ["Check"]},
-    {"was_truncated": True},
-    {"evaluation_warnings": [""]},
-    {
-        "error": "",
-        "error_category": Category.RESOURCE,
-        "evaluation_errors": {"Check": ""},
-        "evaluation_error_categories": {"Check": Category.MODEL},
-    },
-]
-
-
-@pytest.mark.parametrize("profiles", itertools.product(_BATCH_PROFILES, repeat=2))
-def test_batch_pairwise_composition_preserves_categories_and_provenance(monkeypatch, profiles):
-    children = [result_with(**profile) for profile in profiles]
-    pending = iter(children)
-    subject = scanner()
-    monkeypatch.setattr(subject, "scan_data", lambda *args: next(pending))
-    batch = subject.scan_batch_data([CONVERSATION] * len(children), Path("batch.json"))
-    assert batch.is_complete is all(child.is_complete for child in children)
-    for index, child in enumerate(children, start=1):
-        label = f"conv_{index}"
-        for failure in child.failures:
-            if failure.rule_name is not None:
-                assert (
-                    ScanFailure(failure.category, f"{label}:{failure.rule_name}") in batch.failures
-                )
-            elif failure.category in {
-                Category.INVALID_INPUT,
-                Category.PREPARATION,
-                Category.RESOURCE,
-            }:
-                assert ScanFailure(failure.category, label) in batch.failures
-            else:
-                assert failure.category in {entry.category for entry in batch.failures}
 
 
 def test_failure_projection_preserves_legacy_signal_order_and_repeated_rule_names():

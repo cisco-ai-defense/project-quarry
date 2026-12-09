@@ -74,16 +74,15 @@ def _conjunction_scope(
 ) -> Mapping[str, _ScopedName]:
     """Carry aliases from the left conjunction into its following clause."""
 
-    pending = [node]
-    while pending:
-        current = pending.pop()
-        if (
-            isinstance(current, BinaryOp)
-            and not isinstance(current, FlowOp)
-            and current.operator == "and"
-        ):
-            pending.extend((current.right, current.left))
-        elif isinstance(current, Assignment):
+    # Only the parser's left-associated chain exports aliases to the next clause.
+    # A right-hand conjunction is an independent, parenthesized scope.
+    parts = []
+    while isinstance(node, BinaryOp) and not isinstance(node, FlowOp) and node.operator == "and":
+        parts.append(node.right)
+        node = node.left
+    parts.append(node)
+    for current in reversed(parts):
+        if isinstance(current, Assignment):
             scope = {
                 **scope,
                 current.variable: _ScopedName("alias", current.expression, scope),

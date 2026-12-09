@@ -234,10 +234,9 @@ class Desugarer:
         ):
             if node.operator == "and":
                 parts = self._unaliased(node, scope)
-                if parts is not None:
-                    return C.conj([self.cond(part, scope) for part in parts])
+                return C.conj([self.cond(part, scope) for part in parts])
             left, right = self.cond(node.left, scope), self.cond(node.right, scope)
-            return C.conj([left, right]) if node.operator == "and" else C.disj([left, right])
+            return C.disj([left, right])
         if isinstance(node, UnaryOp) and node.operator == "not":
             return C.neg(self.cond(node.operand, scope))
         if isinstance(node, FlowOp):
@@ -301,22 +300,19 @@ class Desugarer:
         binding = _lookup(scope, var)
         return C.Pred(node, binding.var, binding.surface)
 
-    def _unaliased(self, node, scope=()) -> list | None:
+    def _unaliased(self, node, scope=()) -> list:
         """Inline aliases without changing earlier reads of names already in scope."""
 
         parts: list = []
-        pending = [node]
-        while pending:
-            current = pending.pop()
-            if isinstance(current, BinaryOp) and current.operator == "and":
-                parts.append(current.right)
-                pending.append(current.left)
-            else:
-                parts.append(current)
+        # The parser folds an unparenthesized conjunction left. Keep a nested
+        # right-hand conjunction intact so its aliases have their own scope.
+        while isinstance(node, BinaryOp) and node.operator == "and":
+            parts.append(node.right)
+            node = node.left
+        parts.append(node)
         parts.reverse()
-        if not any(self._t.scalar_alias(part) is not None for part in parts):
-            return None
-        _check_alias_expansion(parts)
+        if any(self._t.scalar_alias(part) is not None for part in parts):
+            _check_alias_expansion(parts)
         # Expand from the right so a later declaration cannot capture names in
         # an earlier alias's value when that value is inserted at a later use.
         index = len(parts) - 1
@@ -734,29 +730,30 @@ class Desugarer:
                 if not isinstance(alt, _ToolsAlt)
             }
             extension = EVENT_SURFACES.get()
-            conversation = surface_names(domain="event")
+            # Conversation-only flows already have a shared clock.
             if release_surface in extension or sustained_surfaces & extension:
                 self.ordering_sources.append(source or node)
-            ambient = (sustained_surfaces & (conversation | extension)) - {release_surface}
-            if release_surface in extension and any(
-                isinstance(alt, _ToolsAlt) for alt in sustained
-            ):
-                ambient |= {"messages", "tool_calls"}
-            if ambient:
-                # A static sustained condition is checked at every mixed-clock
-                # step, including events from otherwise unrelated namespaces.
-                static_sustained = tuple(
-                    alt.body for alt in sustained if isinstance(alt, _ToolsAlt)
-                )
-                self.flow_probes.append(
-                    FlowProbe(
-                        source or node,
-                        (release,),
-                        tuple(sorted(ambient)),
-                        static_sustained=static_sustained,
-                        clock_surfaces=(tuple(sorted(extension)) if static_sustained else ()),
+                conversation = surface_names(domain="event")
+                ambient = (sustained_surfaces & (conversation | extension)) - {release_surface}
+                if release_surface in extension and any(
+                    isinstance(alt, _ToolsAlt) for alt in sustained
+                ):
+                    ambient |= {"messages", "tool_calls"}
+                if ambient:
+                    # A static sustained condition is checked at every mixed-clock
+                    # step, including events from otherwise unrelated namespaces.
+                    static_sustained = tuple(
+                        alt.body for alt in sustained if isinstance(alt, _ToolsAlt)
                     )
-                )
+                    self.flow_probes.append(
+                        FlowProbe(
+                            source or node,
+                            (release,),
+                            tuple(sorted(ambient)),
+                            static_sustained=static_sustained,
+                            clock_surfaces=(tuple(sorted(extension)) if static_sustained else ()),
+                        )
+                    )
             if isinstance(release, _ElementAlt):
                 out.append(
                     C.conj(
