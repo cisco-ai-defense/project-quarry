@@ -2611,6 +2611,7 @@ class DSLScanner:
                         ),
                         model_usage=model_usage.snapshot(),
                     )
+                    transfer_result_scope(result, partial)
                     error.with_scan_result(partial)
                     raise
                 return replace(

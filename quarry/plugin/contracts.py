@@ -44,6 +44,7 @@ from quarry.telemetry import (
     MAX_MODEL_USAGE_CALLS,
     MAX_MODEL_USAGE_RECORDS,
     MAX_SCAN_SECONDS,
+    ModelOperation,
 )
 from quarry.types.parameters import ParameterBinding
 
@@ -74,7 +75,7 @@ TelemetryModelAlias = Annotated[
     Field(min_length=1, max_length=MAX_MODEL_ALIAS_CHARS),
 ]
 TelemetryOperation = Annotated[
-    Literal["score", "classify", "complete", "input_tokens"],
+    ModelOperation,
     Field(max_length=MAX_MODEL_OPERATION_CHARS),
 ]
 

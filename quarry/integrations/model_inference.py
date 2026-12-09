@@ -2685,12 +2685,17 @@ class ModelInferenceBackend:
                         timeout=provider_timeout,
                     )
             except TimeoutError as exc:
+                raise_if_evaluation_expired()
                 raise ModelUsage._timeout_error(
                     model_id,
                     retry_history.last_failure,
                     retry_history.failed_attempts,
                 ) from exc
             except LLMError as exc:
+                if exc.details.get("code") == "timeout":
+                    # A shared request has its own provider budget. An earlier rule or
+                    # scan deadline still belongs to the caller waiting for that request.
+                    raise_if_evaluation_expired()
                 # A request another alias started fails under that alias's name; report it
                 # under this caller's.
                 other = exc.details.get("model")
