@@ -56,15 +56,11 @@ CASES = [
     ),
     ("len(messages) == 4 and (messages[1:] as messages) and len(messages) == 3", True),
     (
-        "(messages as ns) and ((user_messages as messages) and len(ns) == 4) and len(messages) == 1",
-        False,
+        "len(messages) == 4 and ((user_messages as messages) and len(messages) == 1) and len(messages) == 4",
+        True,
     ),
     (
         "len(messages) == 4 and ((user_messages as messages) and len(messages) == 1) and len(messages) == 1",
-        False,
-    ),
-    (
-        "((messages as ns) and len(ns) == 4) and ((user_messages as messages) and len(ns) == 4) and len(messages) == 1",
         False,
     ),
     (
@@ -72,7 +68,7 @@ CASES = [
         True,
     ),
     (
-        "(messages as ns) and ((assistant_messages as ns) and len(ns) == 2) and len(ns) == 4",
+        "(messages as ns) and ((ns[1:] as ns) and len(ns) == 3) and len(ns) == 4",
         True,
     ),
 ]
@@ -133,6 +129,48 @@ def test_callee_forward_aliases_are_independent_of_the_callers_aliases(
 def test_duplicate_aliases_still_fail_before_execution(condition):
     with pytest.raises(RuleValidationError, match="names two values in one"):
         DSLScanner(QuarryConfig(config_version=2, quarry_rule_texts=(_source(condition),)))
+
+
+@pytest.mark.parametrize("restored", [False, True])
+@pytest.mark.parametrize("explain", [False, True])
+@pytest.mark.parametrize("matched", [False, True])
+def test_forward_input_alias_can_feed_a_called_rule(restored, explain, matched):
+    config = QuarryConfig(
+        config_version=2,
+        inputs={"memory.notes": {"content": ["content"]}},
+        safety_limits=SafetyLimits(rule_timeout=None),
+    )
+    source = (
+        'rule "Leaf" condition: user_said("needle")\n'
+        'rule "Read" imports: pi = "Leaf" condition: '
+        "pi(note) and (memory.notes[0] as note)"
+    )
+    policy = _policy(source, config, restored)
+    result = policy.scan(
+        {"memory": {"notes": [{"id": "n", "content": "needle" if matched else "other"}]}},
+        explain=explain,
+    )
+    assert result.is_complete, result.evaluation_errors
+    assert result.rule_matches == (["Read"] if matched else [])
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_nested_shadow_does_not_change_outer_declared_input_projection(restored):
+    config = QuarryConfig(config_version=2, inputs={"memory.notes": {"content": ["content"]}})
+    source = (
+        'rule "Leaf" condition: user_said("needle")\n'
+        'rule "Read" imports: leaf="Leaf" condition: (memory.notes[0] as ns) and '
+        '((messages[0] as ns) and ns.content == "chat") and leaf(ns)'
+    )
+    policy = _policy(source, config, restored)
+    result = policy.scan(
+        {
+            "messages": [{"role": "user", "content": "chat"}],
+            "memory": {"notes": [{"id": "n", "content": "needle"}]},
+        }
+    )
+    assert result.is_complete, result.evaluation_errors
+    assert result.rule_matches == ["Read"]
 
 
 @pytest.mark.parametrize(
@@ -205,26 +243,3 @@ def test_scalar_shadow_keeps_its_outer_initializer_and_its_local_uses(
     assert result.rule_matches == (["Read"] if matched else [])
     assert adapter.classifications == calls
     assert adapter.classification_messages == ([CHAT["messages"]] if calls else [])
-
-
-@pytest.mark.parametrize("restored", [False, True])
-@pytest.mark.parametrize("explain", [False, True])
-@pytest.mark.parametrize("matched", [False, True])
-def test_forward_input_alias_can_feed_a_called_rule(restored, explain, matched):
-    config = QuarryConfig(
-        config_version=2,
-        inputs={"memory.notes": {"content": ["content"]}},
-        safety_limits=SafetyLimits(rule_timeout=None),
-    )
-    source = (
-        'rule "Leaf" condition: user_said("needle")\n'
-        'rule "Read" imports: pi = "Leaf" condition: '
-        "pi(note) and (memory.notes[0] as note)"
-    )
-    policy = _policy(source, config, restored)
-    result = policy.scan(
-        {"memory": {"notes": [{"id": "n", "content": "needle" if matched else "other"}]}},
-        explain=explain,
-    )
-    assert result.is_complete, result.evaluation_errors
-    assert result.rule_matches == (["Read"] if matched else [])

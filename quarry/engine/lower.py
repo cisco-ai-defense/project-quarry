@@ -44,9 +44,7 @@ from quarry.engine.budget import (
     charge,
     spending,
 )
-from quarry.engine.budget import (
-    check as check_budget,
-)
+from quarry.engine.budget import check as check_budget
 from quarry.engine.budget import (
     current as current_work_budget,
 )
@@ -246,8 +244,8 @@ class _Tables:
             for field_name in condition_child_fields(current):
                 if rebinds and field_name != "collection":
                     continue
-                # The initializer can read the outer alias; later uses in this
-                # nested chain belong to its own declaration.
+                # The initializer still reads outer aliases. Later uses in
+                # this conjunction read the local declaration instead.
                 if shadows_right and field_name == "right":
                     continue
                 value = getattr(current, field_name)
@@ -738,6 +736,10 @@ class _Lowerer:
                     return self._f.compile_closed(node)
             case C.Same(of_var=of_var):
                 raise NeedsBinding(of_var)
+            case C.Join(bound_var=bound_var):
+                # Flow preflight sees the semantic join before an execution strategy
+                # binds its elements. Its per-event probe cannot decide that join.
+                raise NeedsBinding(bound_var)
             case C.AtCandidate(var):
                 self._require_current(var, at)
                 assert self.bound is not None
@@ -1784,7 +1786,6 @@ def compile_core(
         rule, attempt_budget(), None, decompose, response_schemas, transforms
     )
     if parent_budget is not None:
-        # Propagate exhaustion to the enclosing attempt so only its root can grant a retry.
         parent_budget.check()
     if limited and decompose:
         result, limited, candidates = _compile(
@@ -1882,7 +1883,7 @@ def _flow_requirements(
         candidates: list[FlowCandidate] = []
         for alt in probe.candidates:
             surface = alt.coll.surface if isinstance(alt, _EventAlt) else alt.surface
-            if isinstance(alt, _ElementAlt) or C.free_vars(alt.body) - {alt.var}:
+            if isinstance(alt, _ElementAlt):
                 # An enclosing element can carry a capture or join binding. Without its
                 # candidate binding, its mere surface presence is the safe preflight.
                 candidates.append(FlowCandidate(surface, None))
