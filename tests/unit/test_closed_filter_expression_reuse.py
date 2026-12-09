@@ -192,6 +192,7 @@ async def test_cancelled_scan_releases_already_completed_immediate_values(monkey
         'rule "Read" condition: count([c for c in assistant_messages[-1].tool_calls '
         'if len(assistant_messages[-1].tool_calls) == 8 and c.name == "lookup"]) == 8'
     )
+    host = asyncio.get_running_loop()
     started = asyncio.Event()
     memos = []
     original = ImmediateValueMemo.keep
@@ -200,7 +201,7 @@ async def test_cancelled_scan_releases_already_completed_immediate_values(monkey
         await original(self, *args, **kwargs)
         memos.append(self)
         assert self.values and self.budget.bytes > 0
-        started.set()
+        host.call_soon_threadsafe(started.set)
         await asyncio.Event().wait()
 
     monkeypatch.setattr(ImmediateValueMemo, "keep", observed)
