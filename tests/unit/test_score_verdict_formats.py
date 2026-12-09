@@ -590,3 +590,28 @@ def test_reasoning_token_budgets_are_bounded_at_mapping_and_direct_constructor_b
 def test_request_arguments_cannot_enlarge_an_explicit_reasoning_budget():
     with pytest.raises(ValueError, match="must not exceed"):
         configured(reasoning={"max_tokens": 32}, arguments={"max_tokens": 64})
+
+
+@pytest.mark.parametrize("label,expected", [("NO", 0), ("NOT", 1)])
+def test_exact_scalar_verdicts_allow_shared_prefixes(monkeypatch, label, expected):
+    provider(monkeypatch, label)
+    model = configured(tokens={"negative": "NO", "positive": "NOT"})
+    assert answer(model) == expected
+
+
+def test_exact_json_verdict_sets_allow_shared_prefixes(monkeypatch):
+    provider(monkeypatch, '{"label":"NOT"}')
+    model = configured(
+        tokens={"negative": ["NO"], "positive": ["NOT"]},
+        extraction={"label": "label"},
+    )
+    assert answer(model) == 1
+
+
+@pytest.mark.parametrize("before_valid", [True, False])
+def test_malformed_duplicate_alternative_uses_validated_verdict(monkeypatch, before_valid):
+    duplicate = {"token": " YES", "logprob": "invalid"}
+    valid = alternatives(NO=0.8, YES=0.2)
+    top = [duplicate, *valid] if before_valid else [*valid, duplicate]
+    provider(monkeypatch, "YES", entries=[{"token": "YES", "top_logprobs": top}])
+    assert answer(configured(extraction={"probabilities": "logprobs"})) == 1
