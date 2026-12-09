@@ -652,14 +652,17 @@ class DSLScanner:
             name: label_called_rule_artifact(artifact, rules[name])
             for name, artifact in compiled_rules.items()
         }
-        if self._allow_parameters and len(compiled_rules) == 1:
-            name, artifact = next(iter(compiled_rules.items()))
+        analyzer = ResourceManager(self.config)
+        for name, artifact in compiled_rules.items():
+            declared = (
+                resource_requirements
+                if len(compiled_rules) == 1
+                else analyzer.analyze_rules({name: rules[name]})
+            )
             compiled_rules[name] = replace(
                 artifact,
                 declared_resources={
-                    key: frozenset(values)
-                    for key, values in resource_requirements.items()
-                    if values
+                    key: frozenset(values) for key, values in declared.items() if values
                 },
             )
         if entry_rule is not None:
