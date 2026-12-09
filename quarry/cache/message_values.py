@@ -29,7 +29,7 @@ from typing import Any, TypeVar, cast
 
 from pydantic import BaseModel
 
-from quarry.cache.async_cache import _SAFE_SHALLOW_TYPES, _shallow_bytes
+from quarry.cache.async_cache import _shallow_bytes
 from quarry.cache.constants import RESULT_CACHE_MAX_BYTES
 from quarry.engine.contracts import AtomEvaluation, ExecutionAttempt, ScanRecord, WitnessTrace
 from quarry.engine.events import ConversationEvent, EvaluationInput, StaticEnvironment
@@ -335,11 +335,7 @@ def _retained_nodes(
             continue
         seen.add(id(item))
         kind = type(item)
-        size = (
-            _shallow_bytes(item)
-            if any(kind is known for known in _SAFE_SHALLOW_TYPES)
-            else object.__sizeof__(item)
-        )
+        size = _shallow_bytes(item)
         total += size
         if total > limit:
             raise _GraphLimitExceeded

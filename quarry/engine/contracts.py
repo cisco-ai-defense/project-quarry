@@ -42,14 +42,28 @@ if TYPE_CHECKING:
     from quarry.engine.atoms import ModelExpression
     from quarry.engine.witness import ModelResultEvidence
 
-# Bump when compilation or admission changes invalidate earlier artifacts.
-# Compiler-28 retains computed message frames and grouped map values. Format 11
-# carries their child plans; earlier saved policies require source recompilation.
-COMPILER_VERSION = "compiler-28"
+# Bump when compilation or admission semantics change in a way that must invalidate
+# previously produced artifacts. Compiler-6 admitted colliding `variables:`/`as`
+# bindings and referenced captures on the sustained side of `until`.
+# Compiler-8 records per-flow clocks so extension events cannot change a
+# conversation-only bounded flow. Saved compiler-7 artifacts must be recompiled
+# from rule source; the loader cannot migrate their serialized automata.
+# Compiler-9 adds located-input span counts. Compiler-10 permits new-name
+# forward aliases while preserving existing bindings.
+# Compiler-13 binds tool argument decoding to the rule that reads it.
+# Compiler-17 preserves unreadable senders and
+# attributes uncertain causal tool links to the rules that read them.
+# Compiler-18 preserves opaque message holders through
+# part/content transforms and attributes guarded field faults only to actual readers.
+# Compiler-20 records cross-section until clock
+# requirements so declaration order cannot substitute for an explicit timeline.
+# Compiler-22 preserves nested alias scope and source-declared resource admission
+# in saved policies after their executable conditions are constant-folded.
+# Compiler-23 preserves extraction operation kinds and explicit default bounds in labels.
+# Compiler-24 stores computed message frames and grouped map values. Format 11 carries
+# the child plans for computed conditions.
+COMPILER_VERSION = "compiler-24"
 
-# Bound compiler-owned public-call graphs before expansion and at wire boundaries.
-MAX_NESTED_RULE_DEPTH = 64
-MAX_NESTED_RULE_CHECKS = 4096
 MAX_COMPUTED_CONDITIONS = 256
 MAX_COMPUTED_CONDITION_DEPTH = 16
 
@@ -236,8 +250,6 @@ class CompiledRuleArtifact:
     computed_conditions: dict[str, ComputedConditionPlan] = field(default_factory=dict)
     # A public rule call compiles its condition as a nested rule over selected messages.
     split_checks: dict[str, CompiledRuleArtifact] = field(default_factory=dict)
-    # Source declarations survive constant folding so prepared-policy reload preserves
-    # load-time resource admission without adding runtime work.
     declared_resources: dict[str, frozenset] = field(default_factory=dict)
     # A universal/absence claim must be explained over the original complete input.
     full_trace_proof: bool = False
@@ -291,6 +303,9 @@ class CompiledRuleArtifact:
         computed = self.computed_conditions.get(atom_id)
         expression = computed.source if computed is not None else spec.model_expression
         reads = {spec.selector}
+        if spec.predicate == "closed":
+            # The closed automaton's atoms supply its reads.
+            reads.discard("")
         if expression is not None:
             reads.update(expression.inputs)
             if expression.reads_tools:
@@ -538,3 +553,7 @@ class ExecutionResult:
     explore: Callable[[bool, Callable[[], float | None] | None], Awaitable[None]] | None = field(
         default=None, compare=False, repr=False
     )
+
+
+MAX_NESTED_RULE_DEPTH = 64
+MAX_NESTED_RULE_CHECKS = 4096

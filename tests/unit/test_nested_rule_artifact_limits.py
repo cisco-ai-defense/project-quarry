@@ -1,10 +1,24 @@
 # Copyright 2026 Cisco Systems, Inc. and its affiliates
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
 # SPDX-License-Identifier: Apache-2.0
 
 """Called-rule graphs have the same explicit limits at linking and wire boundaries."""
 
 import pytest
 
+from quarry import load_compiled_policy
 from quarry import policy_serialization as wire
 from quarry.config import QuarryConfig
 from quarry.dsl import composition
@@ -16,16 +30,16 @@ from tests.unit.test_rule_composition_budget import module
 @pytest.mark.parametrize("boundary", ["load", "dump"])
 @pytest.mark.parametrize("limit", ["depth", "count"])
 def test_prepared_calls_enforce_graph_limits(boundary, limit, monkeypatch):
-    source, name = _wrappers('rule "Leaf" condition: len(messages)>0', depth=3)
+    source, _ = _wrappers('rule "Leaf" condition: len(messages)>0', depth=3)
     policy = _policy(source, QuarryConfig(config_version=2), False)
-    artifact = policy._scanner.compiled_rules[name]
-    raw = wire._artifact_to_wire(artifact)
+    payload = policy.to_bytes()
     constant = "MAX_NESTED_RULE_DEPTH" if limit == "depth" else "MAX_NESTED_RULE_CHECKS"
-    monkeypatch.setattr(wire, constant, 1 if limit == "depth" else 3, raising=False)
-    with pytest.raises(
-        ValueError, match="called-rule.*" + ("depth" if limit == "depth" else "count")
-    ):
-        wire._artifact_from_wire(raw) if boundary == "load" else wire._artifact_to_wire(artifact)
+    monkeypatch.setattr(wire, constant, 1 if limit == "depth" else 3)
+    with pytest.raises(ValueError, match=f"called-rule.*{limit}"):
+        if boundary == "load":
+            load_compiled_policy(payload)
+        else:
+            policy.to_bytes()
 
 
 @pytest.mark.parametrize("limit", ["depth", "count"])
@@ -33,7 +47,7 @@ def test_linker_rejects_excessive_check_graphs_before_copying(limit, monkeypatch
     source, _ = _wrappers('rule "Leaf" condition: true', depth=3)
     rules = module(source)
     constant = "MAX_NESTED_RULE_DEPTH" if limit == "depth" else "MAX_NESTED_RULE_CHECKS"
-    monkeypatch.setattr(composition, constant, 1 if limit == "depth" else 3, raising=False)
+    monkeypatch.setattr(composition, constant, 1 if limit == "depth" else 3)
     copies = 0
     original = composition.copy.deepcopy
 

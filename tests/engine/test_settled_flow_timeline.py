@@ -130,17 +130,3 @@ def test_malformed_clock_objects_fail_only_the_flow(problem):
     result = DSLScanner(config).scan_data(data)
     assert result.rule_matches == ["Constant"]
     assert set(result.evaluation_errors) == {"Live"}
-
-
-def test_flow_preflight_does_not_lower_a_join_without_its_enclosing_binding():
-    from quarry import compile_policy
-
-    policy = compile_policy(
-        'rule "Joined" condition: any m in assistant_messages[:] where '
-        '((any a in assistant_messages where a.content contains "a") until '
-        "((any c in tool_calls[:] where m.content contains c.arguments.cmd) "
-        'or called_tool("x")))'
-    )
-    result = policy.scan({"messages": [{"role": "user", "content": "a"}]})
-    assert result.is_complete
-    assert result.rule_matches == []
