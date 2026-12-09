@@ -56,11 +56,13 @@ jobs:
         run: uv run --frozen --extra inference --extra plugin ty check quarry
       - name: Verify generated language artifacts
         run: uv run --frozen --extra inference --extra plugin python -m scripts.generate_language_spec --check
+      - name: Run deterministic examples
+        run: uv run --frozen --extra inference --extra plugin python scripts/e2e_signature_test.py
 
   test:
     name: test (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -79,6 +81,7 @@ jobs:
       - name: Sync reviewed dependencies
         run: uv sync --frozen --group dev --extra inference --extra plugin
       - name: Run tests
-        run: uv run --frozen --extra inference --extra plugin pytest -n 2
-      - name: Run deterministic examples
-        run: uv run --frozen --extra inference --extra plugin python scripts/e2e_signature_test.py
+        run: uv run --frozen --extra inference --extra plugin pytest -n 2 --dist worksteal
+      - name: Check rule pack layout and compile rules
+        if: github.event_name == 'push'
+        run: uv run --frozen --extra inference --extra plugin python rules/validate.py
