@@ -42,12 +42,6 @@ from quarry.engine.budget import (
     charge,
     spending,
 )
-from quarry.engine.budget import (
-    check as check_budget,
-)
-from quarry.engine.budget import (
-    current as current_work_budget,
-)
 from quarry.engine.captures import CaptureBind, CapturePlan, CaptureTest, ElementPlan
 from quarry.engine.contracts import (
     COMPILER_VERSION,
@@ -216,7 +210,9 @@ class _Tables:
                     current,
                     (AnyComprehension, AllComprehension, FilterComprehension, MapComprehension),
                 )
-                and current.variable == var
+                # A called rule owns every name in its body; only its selected input
+                # reads caller aliases. Ordinary comprehensions bind their one variable.
+                and (current.variable == var or current.variable.startswith(COMPOSED_CHECK))
             )
             for field_name in condition_child_fields(current):
                 if rebinds and field_name != "collection":
@@ -555,6 +551,10 @@ class _Lowerer:
                     return self._f.compile_closed(node)
             case C.Same(of_var=of_var):
                 raise NeedsBinding(of_var)
+            case C.Join(bound_var=bound_var):
+                # Flow preflight sees the semantic join before an execution strategy
+                # binds its elements. Its per-event probe cannot decide that join.
+                raise NeedsBinding(bound_var)
             case C.AtCandidate(var):
                 self._require_current(var, at)
                 assert self.bound is not None
@@ -1361,32 +1361,19 @@ def compile_core(
     ``decompose`` compiles each operand of the rule's root ``and``/``or``/``not`` as a check
     of its own, so the artifact carries the rule's decision tree (``quarry.engine.decision``).
     A rule that fails that way at a construction limit is compiled whole, with a fresh
-    budget, before any candidate retry, so a compile does at most three times ``max_work``.
-    Called rules share their enclosing attempt's budget, including any retries."""
-    parent_budget = current_work_budget.get()
-
-    def attempt_budget() -> WorkBudget:
-        return parent_budget if parent_budget is not None else WorkBudget(max_work)
-
+    budget, before any candidate retry, so a compile does at most three times ``max_work``."""
     result, limited, candidates = _compile(
-        rule, attempt_budget(), None, decompose, response_schemas, transforms
+        rule, WorkBudget(max_work), None, decompose, response_schemas, transforms
     )
-    if parent_budget is not None:
-        # Propagate exhaustion to the enclosing attempt so only its root can grant a retry.
-        parent_budget.check()
     if limited and decompose:
         result, limited, candidates = _compile(
-            rule, attempt_budget(), None, False, response_schemas, transforms
+            rule, WorkBudget(max_work), None, False, response_schemas, transforms
         )
-        if parent_budget is not None:
-            parent_budget.check()
     if not limited:
         return result
-    retries = attempt_budget()
+    retries = WorkBudget(max_work)
     for var in candidates:
         retry, _, _ = _compile(rule, retries, var, False, response_schemas, transforms)
-        if parent_budget is not None:
-            parent_budget.check()
         if retry.ok:
             return retry
     return result
@@ -1461,7 +1448,7 @@ def _flow_requirements(
         candidates: list[FlowCandidate] = []
         for alt in probe.candidates:
             surface = alt.coll.surface if isinstance(alt, _EventAlt) else alt.surface
-            if isinstance(alt, _ElementAlt) or C.free_vars(alt.body) - {alt.var}:
+            if isinstance(alt, _ElementAlt):
                 # An enclosing element can carry a capture or join binding. Without its
                 # candidate binding, its mere surface presence is the safe preflight.
                 candidates.append(FlowCandidate(surface, None))
@@ -1543,7 +1530,6 @@ def _attempt(
         return CompileResult(c.rule_name, None, c.diagnostics), True, retry
 
     try:
-        check_budget()
         c.reject_unsupported_input_state_functions(condition)
         c.reject_unsupported_input_state_functions(getattr(rule, "collect", None))
         reject_unguarded_refusal_reads(condition)

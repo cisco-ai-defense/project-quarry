@@ -304,8 +304,7 @@ def _dfa_to_wire(dfa: DFA) -> dict[str, Any]:
 
 
 def _called_rule_path(path: tuple[int, ...], identity: int, count: list[int]) -> tuple[int, ...]:
-    """Count occurrences, retaining only ancestors so shared siblings each consume work."""
-
+    # Count each occurrence and track only ancestors, so shared siblings are not cycles.
     if identity in path:
         raise _fail("called-rule artifacts must not form a cycle")
     if len(path) > MAX_NESTED_RULE_DEPTH:
@@ -502,6 +501,8 @@ def serialize_compiled_policy(policy: CompiledPolicy) -> bytes:
     _check_wire_schemas()
     scanner = policy._scanner
     artifact = scanner.compiled_rules[policy._rule_name]
+    # Bound the artifact graph before traversing it to derive resources.
+    artifact_wire = _artifact_to_wire(artifact)
     derived_requirements = requirements_from_artifact(artifact)
     mismatched_requirements = sorted(
         name
@@ -525,7 +526,7 @@ def serialize_compiled_policy(policy: CompiledPolicy) -> bytes:
         "models": dict(policy._model_hashes),
         "rule": {
             "metadata": dict(rule.metadata),
-            "artifact": _artifact_to_wire(artifact),
+            "artifact": artifact_wire,
         },
     }
     if policy._input_hashes:
@@ -533,8 +534,6 @@ def serialize_compiled_policy(policy: CompiledPolicy) -> bytes:
     if policy._adapter_hashes:
         payload["adapters"] = dict(policy._adapter_hashes)
     if policy._omit_legacy_flow_requirements:
-        # Preserve the durable representation of pre-input format-9 chat policies.
-        # Declared-input artifacts cannot use this legacy shape (checked on load).
         if (
             artifact.flow_requirements
             or artifact.orders_input_items

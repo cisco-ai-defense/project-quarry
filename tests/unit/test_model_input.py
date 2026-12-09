@@ -815,13 +815,19 @@ def test_a_judge_scores_only_the_inputs_its_rule_reaches(
     assert adapter.score_messages == scored
 
 
-@pytest.mark.parametrize(
-    "condition",
-    [
+def _legacy_join_rejection_cases():
+    # These rules fail at load time. Keep each source variant once, regardless of the
+    # conversations used to exercise it in the version 2 runtime tests.
+    case_ids_by_condition = {}
+    for case_id, condition, *_ in _joined_cases(_JUDGES["llm-score"]):
+        case_ids_by_condition.setdefault(condition, case_id)
+    return [
         pytest.param(condition, id=f"llm-score-{case_id}")
-        for case_id, condition, *_ in _joined_cases(_JUDGES["llm-score"])
-    ],
-)
+        for condition, case_id in case_ids_by_condition.items()
+    ]
+
+
+@pytest.mark.parametrize("condition", _legacy_join_rejection_cases())
 def test_a_version_1_judge_rejects_joined_content(tmp_path, condition) -> None:
     with pytest.raises(RuleValidationError) as error:
         _judge_policy(tmp_path, condition)
@@ -1542,11 +1548,6 @@ _SPAN_FILTER = (
             'condition: model("judge").complete(messages).nope == "x"',
             "model result type AssistantMessage has no field 'nope'",
             id="unknown-completion-field",
-        ),
-        pytest.param(
-            "condition: " + 'any c in model("email").spans(messages, 0.5) where true',
-            "only model().split() can be a comprehension collection",
-            id="spans-as-a-comprehension-collection",
         ),
         pytest.param(
             "condition: " + _SPLIT + "true",

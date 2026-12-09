@@ -42,13 +42,23 @@ if TYPE_CHECKING:
     from quarry.engine.witness import ModelResultEvidence
 
 # Bump when compilation or admission semantics change in a way that must invalidate
-# previously produced artifacts. Compiler-23 tracks parameter use across public calls and
-# removes child artifacts that no executable automaton reads after lowering.
-COMPILER_VERSION = "compiler-23"
-
-# Bound compiler-owned public-call graphs before expansion and at wire boundaries.
-MAX_NESTED_RULE_DEPTH = 64
-MAX_NESTED_RULE_CHECKS = 4096
+# previously produced artifacts. Compiler-6 admitted colliding `variables:`/`as`
+# bindings and referenced captures on the sustained side of `until`.
+# Compiler-8 records per-flow clocks so extension events cannot change a
+# conversation-only bounded flow. Saved compiler-7 artifacts must be recompiled
+# from rule source; the loader cannot migrate their serialized automata.
+# Compiler-9 adds located-input span counts. Compiler-10 permits new-name
+# forward aliases while preserving existing bindings.
+# Compiler-13 binds tool argument decoding to the rule that reads it.
+# Compiler-17 preserves unreadable senders and
+# attributes uncertain causal tool links to the rules that read them.
+# Compiler-18 preserves opaque message holders through
+# part/content transforms and attributes guarded field faults only to actual readers.
+# Compiler-20 records cross-section until clock
+# requirements so declaration order cannot substitute for an explicit timeline.
+# Compiler-21 integrates located input text and pattern spans with
+# explicit cross-section clocks, lazy guards and bounded model span ownership.
+COMPILER_VERSION = "compiler-21"
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,6 +285,9 @@ class CompiledRuleArtifact:
         spec = self.atom_specs[atom_id]
         expression = spec.model_expression
         reads = {spec.selector}
+        if spec.predicate == "closed":
+            # The closed automaton's atoms supply its reads.
+            reads.discard("")
         if expression is not None:
             reads.update(expression.inputs)
             if expression.reads_tools:
@@ -491,3 +504,7 @@ class ExecutionResult:
     explore: Callable[[bool, Callable[[], float | None] | None], Awaitable[None]] | None = field(
         default=None, compare=False, repr=False
     )
+
+
+MAX_NESTED_RULE_DEPTH = 64
+MAX_NESTED_RULE_CHECKS = 4096
