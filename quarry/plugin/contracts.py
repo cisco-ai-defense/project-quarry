@@ -64,6 +64,9 @@ FailureCategory = Literal[
     "truncated_input",
     "evaluation_limit",
     "unknown",
+    "model_provider",
+    "model_invalid_output",
+    "model_partial_read",
 ]
 DurationSeconds = Annotated[
     StrictFloat,
