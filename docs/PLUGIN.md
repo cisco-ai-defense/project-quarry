@@ -17,6 +17,13 @@ extend a response without hiding data from an older client. The checked-in schem
 `quarry/plugin/tool_schemas.json` and are regenerated with the language artifacts. Python hosts
 can import the corresponding response types from `quarry.plugin`.
 
+The decision-path contract requires `conversation_sha256` and permits `null` for input
+rejected before hashing. Other digest fields retain their SHA-256 constraints. Model alias
+reference entries may include `display_name`, a string of 1 to 100 characters, alongside
+their optional description. Both contracts preserve additive fields. These declarations
+describe the response boundary; input admission and display-label production belong to the
+scanner and runtime configuration.
+
 ## Install from the repository
 
 The repository is one installable unit:
@@ -544,7 +551,7 @@ timeline attempts; tool indexes belong to nested checks.
           ],
           "compiled": {
             "dfa_hash": "…",
-            "compiler_version": "0.1.0-phase1-tool-occurrences",
+            "compiler_version": "compiler-31",
             "num_states": 3,
             "atom_ids": ["atom_bad"],
             "temporal": true,
@@ -780,6 +787,15 @@ Model aliases, backend endpoints, named `text_ref` resources, safety limits, and
 server settings. Declared text parameters are tool inputs by design; they are bound into the ad hoc
 policy for that scan and represented only by a redacted marker in parameter evidence.
 Configured model rate limits are shared across every compile and scan handled by that server.
+Startup, reference requests, and local-only compilation do not construct unused model backends
+or inspect their credentials. A rule that uses a model alias still requires that alias's backend
+and credentials before it can compile; an unavailable used alias fails with a configuration
+diagnostic. Unused aliases do not prevent local tools from working.
+
+Model rate-limit waits respect the active evaluation deadline. If a throughput window cannot
+open before that deadline, the request fails without taking a ticket. Waiting for a concurrency
+slot stops at the deadline; a slot released in time remains usable. These waits do not dispatch
+a provider request or consume a model-call attempt.
 
 ## Request limits
 
@@ -831,22 +847,27 @@ deferred evidence adds only its own execution time, not time waiting for other b
 concurrent rule durations can overlap. A batch's top-level total is the monotonic elapsed time of
 the whole ordered batch scan. A request that fails before scanning keeps `timings` empty. Durations
 above 31,536,000 seconds saturate at that limit. The CLI JSON report uses the same `timings`,
-`model_usage`, and `models_called` objects. CSV appends deterministic JSON cells with those names.
+`model_usage`, and `models_called` objects. Each CSV row's `timings.rules` contains the row's
+rule timing when available. JSON retains the complete timing map.
 
 `model_usage.calls` counts physical adapter invocations attempted by the scan. Each retry counts;
 an invocation that times out or fails still counts. A completed cache hit and a caller that only
 waits for another scan's shared request count zero, preventing the same provider attempt from
 being counted twice. Cancellation after an adapter starts preserves its count; cancellation while
 waiting for a rate-limiter ticket does not count because no adapter was invoked. Records are
-sorted by public model alias and generic operation (`score`,
-`classify`, `complete`, or `input_tokens`). `models_called` is the sorted list of aliases retained
+sorted by public model alias and generic operation (`score`, `classify`, `complete`,
+`input_tokens`, `transform`, or `spans`). `models_called` is the sorted list of aliases retained
 in those records. Quarry does not expose provider response payloads, provider model names, prompts,
 model content, endpoints, credentials, trace data, pricing, or unnormalized token metadata.
 
 Usage saturates at 1,000,000 calls, 128 aliases, eight operation slots per alias, and 512 records;
 aliases are at most 200 characters. If detail is omitted, invalid, or saturated,
-`model_usage.truncated` is true; telemetry truncation does not make the scan incomplete. A
-local-only or fully cached scan reports zero calls, no records, and no models called.
+`model_usage.truncated` is true. The flag is also true when a scan returns while a model call
+it started can still retry for another scan. The returned snapshot counts the attempts
+observed by then. Telemetry truncation leaves the scan completion state unchanged.
+A local-only or fully cached scan reports zero calls, no records, and no models called.
+Compact batch output reports `model_usage` and `models_called` for the batch and the elapsed
+time for each conversation. Full batch output adds each conversation's usage and rule timings.
 
 Reference and compilation work run outside the MCP event loop. Scanning awaits Quarry's async
 engine directly so transport cancellation reaches the active scan. Conversation size and nesting
