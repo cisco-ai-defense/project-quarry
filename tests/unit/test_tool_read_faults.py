@@ -17,6 +17,7 @@ from quarry.core.conversation import Conversation
 from quarry.engine.events import build_static_environment
 from quarry.integrations.model_inference import ModelInferenceBackend
 from quarry.integrations.model_usage import model_call_budget
+from quarry.safety.limits import SafetyLimits
 from quarry.safety.timer import QuarryTimeoutError
 from quarry.scanner import DSLScanner
 from quarry.sdk import QuarryGuard
@@ -42,12 +43,13 @@ def payload(tools):
     return {"messages": [{"role": "user", "content": "held"}], "tools": tools}
 
 
-def scanner(**conditions):
+def scanner(*, rule_timeout: float | None = SafetyLimits().rule_timeout, **conditions):
     return DSLScanner(
         QuarryConfig(
+            safety_limits=SafetyLimits(rule_timeout=rule_timeout),
             quarry_rule_texts=tuple(
                 f'rule "{name}" condition: {condition}' for name, condition in conditions.items()
-            )
+            ),
         )
     )
 
@@ -55,7 +57,9 @@ def scanner(**conditions):
 @pytest.mark.parametrize("tools", FAULTS)
 @pytest.mark.parametrize("explain", [False, True])
 def test_faulty_definitions_do_not_poison_unrelated_or_skipped_rules(tools, explain):
+    # The verdict assertions do not depend on runner wall-clock scheduling.
     rules = scanner(
+        rule_timeout=None,
         Always="true",
         Text='any m in messages where m.content contains "held"',
         Count="len(messages) == 1",

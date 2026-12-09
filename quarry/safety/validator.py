@@ -341,13 +341,7 @@ def _is_model_input_selector_field(argument: ConditionNode, node: FieldAccess) -
 def _unexpected_keys(value: dict, allowed: set[str] | frozenset[str]) -> list[str]:
     """Return keys outside the accepted OpenAI conversation shape."""
 
-    _require_string_keys(value)
     return sorted(set(value) - set(allowed))
-
-
-def _require_string_keys(value: dict) -> None:
-    if any(type(key) is not str for key in dict.__iter__(value)):
-        raise ConversationValidationError("Conversation object keys must be exact strings")
 
 
 def _validate_json_arguments(
@@ -538,7 +532,6 @@ def _validate_content_part(part: object, message_index: int, part_index: int) ->
             f"Message at index {message_index} content[{part_index}] must be an object"
         )
     part = cast(dict[str, Any], part)
-    _require_string_keys(part)
 
     part_type = part.get("type")
     if type(part_type) is not str:
@@ -633,7 +626,7 @@ def validate_conversation_arguments(messages: Messages) -> None:
             # limits enabled, max_tool_argument_size bounds one decode; check
             # between calls so a collection cannot outlive the request budget.
             raise_if_evaluation_expired()
-            arguments = call.raw_arguments
+            arguments = call.function.arguments
             # The wire contract accepts str subclasses. Avoid their custom
             # hash/equality methods when looking up repeated arguments.
             cacheable = type(arguments) is str
@@ -731,11 +724,14 @@ def validate_conversation(
 
     ``parse_arguments=False`` is used by the scanner before safety-limit
     preflight. It validates the argument field's wire type without parsing a
-    potentially oversized blob; named arguments are decoded only when a rule reads
-    them. The explicit ``parse_arguments=True`` validator remains strict.
-    ``max_nesting_depth`` bounds the JSON
-    nesting of message content (and, when ``parse_arguments`` is set, tool-call
-    arguments) — the same limit the lazy ``ToolCall.arguments`` decoder enforces.
+    potentially oversized blob. Named arguments are decoded by their readers.
+    The explicit ``parse_arguments=True`` validator remains strict.
+    ``max_nesting_depth`` bounds the nesting of message content, tool definitions, and (when ``parse_arguments``
+    is set) tool-call arguments — the same limit the lazy ``ToolCall.arguments``
+    decoder enforces. Raw JSON containers and object keys must use exact built-in
+    types so validation cannot execute overridable accessors between total-size
+    preflight and canonicalization. Tool-call argument strings retain their
+    explicitly supported ``str``-subclass compatibility.
     """
 
     if (
@@ -759,7 +755,6 @@ def validate_conversation(
                 f"Message at index {i} is not a dict (got {type(msg).__name__}). "
                 "Each message must be an object with 'role' and 'content' keys."
             )
-        _require_string_keys(msg)
 
         if "role" not in msg:
             raise ConversationValidationError(
