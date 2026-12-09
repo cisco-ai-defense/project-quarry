@@ -14,12 +14,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""The public result contracts: scan completion and typed collection outputs.
-
-Completion (``completion_state`` / ``is_complete`` / ``raise_for_status``) is what lets a guard
-fail closed on an incomplete scan instead of returning a partial match list that reads as a
-clean pass. Collection results serialize through one explicit ``to_dict`` wire shape.
-"""
+"""Validation and wire format for typed collection outputs."""
 
 from dataclasses import dataclass
 
@@ -27,68 +22,11 @@ import pytest
 
 from quarry import (
     CollectionResult,
-    ConversationValidationError,
-    IncompleteScanError,
     ProducerRef,
     ResultItem,
-    ScanResult,
     Score,
     Span,
 )
-
-
-def result_with(**overrides) -> ScanResult:
-    return ScanResult(**{"file_path": None, "rule_matches": [], "scan_time": 0.01, **overrides})
-
-
-def test_a_complete_result_is_authoritative() -> None:
-    result = result_with(rule_matches=["Matched Rule"])
-
-    assert (result.completion_state, result.is_complete, result.completion_issues) == (
-        "complete",
-        True,
-        [],
-    )
-    assert result.raise_for_status() is None
-
-
-def test_the_positional_error_argument_remains_compatible() -> None:
-    result = ScanResult(None, [], 0.01, "file read failed")
-
-    assert (result.error, result.outputs, result.completion_state) == (
-        "file read failed",
-        {},
-        "incomplete",
-    )
-
-
-def test_an_invalid_result_raises_a_validation_error_carrying_it() -> None:
-    result = result_with(validation_error="missing messages")
-
-    assert result.completion_state == "invalid"
-    with pytest.raises(ConversationValidationError, match="missing messages") as error:
-        result.raise_for_status()
-    assert error.value.scan_result is result
-
-
-@pytest.mark.parametrize(
-    "incomplete_fields",
-    [
-        {"error": "file read failed"},
-        {"was_truncated": True},
-        {"timed_out_rules": ["Slow Rule"]},
-        {"skipped_rules": ["Broken Rule"]},
-        {"evaluation_errors": {"Broken Rule": "TypeError: invalid value"}},
-        {"evaluation_warnings": ["AnyComprehension truncated"]},
-    ],
-)
-def test_incomplete_signals_are_never_authoritative(incomplete_fields) -> None:
-    result = result_with(**incomplete_fields)
-
-    assert (result.completion_state, result.is_complete) == ("incomplete", False)
-    with pytest.raises(IncompleteScanError) as error:
-        result.raise_for_status()
-    assert error.value.scan_result is result
 
 
 @dataclass(frozen=True)

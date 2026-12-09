@@ -15,6 +15,7 @@ import pytest
 from quarry import DSLScanner, compile_policy, load_compiled_policy
 from quarry.config import QuarryConfig
 from quarry.engine.atoms import ModelExpression as E
+from quarry.engine.contracts import COMPILER_VERSION
 from quarry.integrations.content_transforms import apply_content_transform
 from quarry.integrations.model_expression import (
     _BoundMessage,
@@ -57,10 +58,10 @@ def scan(condition, strings, data, strategy, explain):
     if strategy == "compiled":
         return policy.scan(data, explain=explain)
     wire = policy.to_bytes()
-    assert json.loads(wire)["rule"]["artifact"]["compiler_version"] == "compiler-28"
+    assert json.loads(wire)["rule"]["artifact"]["compiler_version"] == COMPILER_VERSION
 
     def forbidden(*args, **kwargs):
-        raise AssertionError("unchanged compiler21 artifact entered parser/compiler")
+        raise AssertionError("compatible artifact entered parser/compiler")
 
     with ExitStack() as guards:
         for target in [
