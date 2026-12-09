@@ -42,6 +42,8 @@ from quarry.engine.budget import (
     charge,
     spending,
 )
+from quarry.engine.budget import check as check_budget
+from quarry.engine.budget import current as current_work_budget
 from quarry.engine.captures import CaptureBind, CapturePlan, CaptureTest, ElementPlan
 from quarry.engine.contracts import (
     COMPILER_VERSION,
@@ -1361,19 +1363,33 @@ def compile_core(
     ``decompose`` compiles each operand of the rule's root ``and``/``or``/``not`` as a check
     of its own, so the artifact carries the rule's decision tree (``quarry.engine.decision``).
     A rule that fails that way at a construction limit is compiled whole, with a fresh
-    budget, before any candidate retry, so a compile does at most three times ``max_work``."""
+    budget, before any candidate retry, so a compile does at most three times ``max_work``.
+    Called rules share their enclosing attempt's budget, including any retries."""
+
+    parent_budget = current_work_budget.get()
+
+    def attempt_budget() -> WorkBudget:
+        return parent_budget if parent_budget is not None else WorkBudget(max_work)
+
     result, limited, candidates = _compile(
-        rule, WorkBudget(max_work), None, decompose, response_schemas, transforms
+        rule, attempt_budget(), None, decompose, response_schemas, transforms
     )
+    if parent_budget is not None:
+        # Propagate exhaustion so only the root can grant a fresh attempt.
+        parent_budget.check()
     if limited and decompose:
         result, limited, candidates = _compile(
-            rule, WorkBudget(max_work), None, False, response_schemas, transforms
+            rule, attempt_budget(), None, False, response_schemas, transforms
         )
+        if parent_budget is not None:
+            parent_budget.check()
     if not limited:
         return result
-    retries = WorkBudget(max_work)
+    retries = attempt_budget()
     for var in candidates:
         retry, _, _ = _compile(rule, retries, var, False, response_schemas, transforms)
+        if parent_budget is not None:
+            parent_budget.check()
         if retry.ok:
             return retry
     return result
@@ -1530,6 +1546,7 @@ def _attempt(
         return CompileResult(c.rule_name, None, c.diagnostics), True, retry
 
     try:
+        check_budget()
         c.reject_unsupported_input_state_functions(condition)
         c.reject_unsupported_input_state_functions(getattr(rule, "collect", None))
         reject_unguarded_refusal_reads(condition)
