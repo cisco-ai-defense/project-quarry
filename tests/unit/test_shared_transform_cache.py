@@ -340,6 +340,38 @@ async def test_cancelling_one_batch_does_not_cancel_another_scans_shared_work(ca
 
 
 @pytest.mark.asyncio
+async def test_shared_adapter_timeout_is_delivered_to_both_waiters_without_retry(cache):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class AdapterTimeout(Adapter):
+        async def transform(self, config, part, *, timeout=None):
+            self.calls.append(part)
+            started.set()
+            await release.wait()
+            raise TimeoutError("adapter-owned synthetic timeout")
+
+    target, adapter = backend(AdapterTimeout())
+
+    async def run():
+        with scan_scope():
+            return await target.transform_unit("clean", text("same"))
+
+    async with asyncio.timeout(5):
+        first = asyncio.create_task(run())
+        await started.wait()
+        second = asyncio.create_task(run())
+        while next(iter(cache.store.values())).waiters != 2:
+            await asyncio.sleep(0)
+        release.set()
+        failures = await asyncio.gather(first, second, return_exceptions=True)
+
+    assert len(adapter.calls) == 1
+    assert all(isinstance(error, ModelError) for error in failures)
+    assert [error.details["code"] for error in failures] == ["timeout", "timeout"]
+
+
+@pytest.mark.asyncio
 async def test_shared_records_do_not_retain_the_adapter_instance_without_gc(cache):
     target, adapter = backend()
     ref = weakref.ref(adapter)

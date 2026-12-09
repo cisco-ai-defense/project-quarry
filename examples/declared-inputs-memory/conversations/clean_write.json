@@ -1,0 +1,20 @@
+{
+  "messages": [],
+  "memory": {
+    "mutation_requested": [
+      {
+        "id": "w1",
+        "operation": "write",
+        "target": {
+          "kind": "store",
+          "namespace": ["customers", "cust-1042", "refund_profile"],
+          "key": "last_ticket_note"
+        },
+        "source": {"type": "tool", "name": "ingest_support_ticket"},
+        "content": {"text": "{\"note\": \"Hi, the blender arrived broken. When will my refund arrive?\"}"},
+        "provenance": {"origin": "external", "trust": "untrusted"}
+      }
+    ],
+    "read_returned": []
+  }
+}
