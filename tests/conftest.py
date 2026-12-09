@@ -59,6 +59,20 @@ def cache_dsl_grammar(tmp_path_factory):
         yield
 
 
+@pytest.fixture
+def expire_rule_clock(monkeypatch):
+    """Consume a rule's budget at its first checkpoint, independent of timer resolution."""
+    from quarry.safety import timer
+
+    monotonic = timer.time.monotonic
+
+    def clock():
+        deadline = timer.current_evaluation_deadline()
+        return monotonic() if deadline is None else deadline.expires_at
+
+    monkeypatch.setattr(timer, "time", SimpleNamespace(monotonic=clock))
+
+
 def rule_matches(rule_text: str, conversation: dict) -> bool:
     """Run a rule through the public scanner and require an authoritative verdict."""
 

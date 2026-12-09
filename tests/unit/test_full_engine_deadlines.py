@@ -262,6 +262,12 @@ def test_concurrent_scans_have_isolated_timeouts(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("api", ["sync", "async"])
+@pytest.mark.parametrize(
+    "admitted_rule_timeout",
+    [1024.0, 1023.9750000000001],
+    indirect=True,
+    ids=["baseline-clock", "rounded-deadline"],
+)
 def test_fail_on_timeout_raises_with_partial_telemetry(
     tmp_path, api, admitted_rule_timeout
 ) -> None:
@@ -339,9 +345,10 @@ def test_timeout_while_waiting_for_limiter_records_no_adapter_attempt(tmp_path) 
 
 
 @pytest.fixture
-def admitted_rule_timeout(monkeypatch):
+def admitted_rule_timeout(monkeypatch, request):
     """Expire a real asyncio timer after the provider has started."""
-    now = 1024.0
+    clock_start = getattr(request, "param", 1024.0)
+    now = clock_start
     armed = []
     finished = threading.Event()
 
@@ -355,7 +362,7 @@ def admitted_rule_timeout(monkeypatch):
                 assert self.kind == "provider"
                 owner = next(item[3] for item in armed if item[0] == "rule")
             assert seconds == owner.expires_at - now
-            assert seconds == (1024.0 + 0.05) - 1024.0
+            assert seconds == (clock_start + 0.05) - clock_start
             # This case requires post-dispatch telemetry. Keep scheduling before
             # admission outside its synthetic clock, then expire a native timer.
             native = asyncio.timeout(None)
@@ -388,7 +395,7 @@ def admitted_rule_timeout(monkeypatch):
 
     def adapter_for_scan():
         nonlocal now
-        now = 1024.0
+        now = clock_start
         armed.clear()
         finished.clear()
         return Admitted(0.5)

@@ -83,6 +83,10 @@ A response that finishes after the deadline is discarded before it can enter the
 still counts that physical attempt. If shared work reports a timeout after the requesting rule
 or scan deadline has elapsed, Quarry reports the requester's own deadline.
 
+Whole-message rewrites preserve the active rule or scan deadline as the owner of
+their evaluation timer. Expiry raises `QuarryTimeoutError`; an adapter's independent
+timeout remains a transform error while the evaluation timer is still active.
+
 When `fail_on_timeout` raises `QuarryTimeoutError`, `error.scan_result` (also available as
 `error.result`) may carry a partial timing and model-usage snapshot. A timeout during
 clock-feed preflight can occur before a snapshot is attached. File and batch wrappers retain
