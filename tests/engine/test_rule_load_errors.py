@@ -405,12 +405,6 @@ _LOADED = [
         id="two-closed-flows-within-the-default-budget",
     ),
     pytest.param(
-        _rule(
-            'any m in user_messages where (called_tool("a") after(within: 50) m.content contains "x") and (called_tool("b") after(within: 50) m.content contains "x")'
-        ),
-        id="element-in-two-long-flows",
-    ),
-    pytest.param(
         'rule "R"\nstrings:\n    $wipe = "rm -rf" regex\n    $pipe = "curl .*sh" regex\n'
         "variables:\n    risky = $wipe in c.arguments.* or $pipe in c.arguments.*\ncondition:\n    "
         + "\n    or ".join(

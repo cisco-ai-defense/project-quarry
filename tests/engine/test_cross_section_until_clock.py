@@ -129,3 +129,52 @@ def test_an_until_clock_fault_retains_independent_rule_matches(reverse, explain)
     assert result.completion_state == "incomplete"
     assert set(result.rule_matches) == {"Constant", "Audit"}
     assert set(result.evaluation_errors) == {"Flow"}
+
+
+@pytest.mark.parametrize("prepared", [False, True])
+def test_chat_until_with_join_keeps_the_conversation_clock(prepared):
+    condition = (
+        "any v0 in assistant_messages[:] where "
+        '((any o1 in assistant_messages where o1.content contains "ready") until '
+        "((any o1 in tool_calls[:] where v0.content contains o1.arguments.label) "
+        'or called_tool("finish")))'
+    )
+    data = {
+        "messages": [
+            {
+                "role": "assistant",
+                "content": "ready blue",
+                "tool_calls": [
+                    {
+                        "id": "call",
+                        "type": "function",
+                        "function": {"name": "lookup", "arguments": '{"label":"blue"}'},
+                    }
+                ],
+            }
+        ],
+        "audit": DATA["audit"],
+    }
+    result = policy(prepared, condition=condition).scan(data)
+    assert result.is_complete and result.rule_matches == ["Flow"]
+
+
+@pytest.mark.parametrize("prepared", [False, True])
+def test_cross_section_until_with_join_requires_a_timeline(prepared):
+    condition = (
+        "any m in assistant_messages[:] where "
+        '((any s in assistant_messages where s.content contains "ready") until '
+        "(any w in memory.writes[:] where m.content contains w.content))"
+    )
+    data = {
+        "messages": [{"role": "assistant", "content": "ready release"}],
+        "memory": DATA["memory"],
+    }
+    compiled = policy(prepared, condition=condition)
+    without_clock = compiled.scan(data)
+    assert without_clock.completion_state == "incomplete"
+    assert not without_clock.rule_matches
+    assert [failure.category for failure in without_clock.failures] == ["invalid_input"]
+
+    with_clock = compiled.scan({**data, "timeline": [{"message_index": 0}, MEMORY]})
+    assert with_clock.is_complete and with_clock.rule_matches == ["Flow"]
