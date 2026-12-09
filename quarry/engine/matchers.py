@@ -53,7 +53,7 @@ import heapq
 import json
 import re
 from bisect import bisect_right
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import groupby, repeat
 
@@ -185,6 +185,22 @@ class RegexBackend:
 
         compiled = re.compile(pattern, flags)
         return (m.span() for m in compiled.finditer(text))
+
+    def iter_accepted_literal_spans(
+        self, literal: str, text: str, accept: Callable[[int, int], bool]
+    ) -> Iterator[tuple[int, int]]:
+        """Stream case-insensitive literal matches, consuming only accepted ranges."""
+        if not literal:
+            return
+        compiled = re.compile(re.escape(literal), re.IGNORECASE)
+        offset = 0
+        while match := compiled.search(text, offset):
+            start, stop = match.span()
+            if accept(start, stop):
+                yield start, stop
+                offset = stop
+            else:
+                offset = start + 1
 
     def count(self, pattern: str, text: str, flags: int = 0) -> int:
         """Occurrence count. Default = ``len(findall)``; the RE2 backend overrides this so
@@ -326,11 +342,14 @@ def accepted_match_spans(
     boundary = mods.fullword and not mods.regex
     base = Modifiers(nocase=mods.nocase, base64=mods.base64, regex=mods.regex)
     effective, use_regex = apply_modifiers(pattern, base)
-    spans = (
-        regex.iter_match_spans(effective, text, _regex_flags(mods))
-        if use_regex
-        else _literal_spans(text, effective, mods.nocase, fullword=boundary)
-    )
+    if use_regex:
+        spans = regex.iter_match_spans(effective, text, _regex_flags(mods))
+    elif boundary and mods.nocase:
+        spans = regex.iter_accepted_literal_spans(
+            effective, text, lambda start, stop: _literal_word_boundary(text, start, stop)
+        )
+    else:
+        spans = _literal_spans(text, effective, mods.nocase, fullword=boundary)
     for start, stop in spans:
         if mods.checks:
             matched = text[start:stop]

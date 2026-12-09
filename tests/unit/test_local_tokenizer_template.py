@@ -263,3 +263,22 @@ def test_snapshot_and_config_limits_cannot_be_forged_or_coerced():
 def test_loop_else_assignments_stay_local_like_native_jinja(template, messages):
     expected = ImmutableSandboxedEnvironment().from_string(template).render(messages=messages)
     assert render(template, messages=messages) == expected
+
+
+@pytest.mark.parametrize("call", ["tool_calls", "function_call"])
+def test_assistant_tool_call_without_content_matches_explicit_null(call):
+    function = {"name": "lookup", "arguments": "{}"}
+    value = (
+        [{"id": "call", "type": "function", "function": function}]
+        if call == "tool_calls"
+        else function
+    )
+    message = {"role": "assistant", call: value}
+    cfg = config()
+    with_null = {**message, "content": None}
+    stored, tools = snapshot_request([message], [], cfg, _Job(monotonic() + 5))
+    explicit = snapshot_request([with_null], [], cfg, _Job(monotonic() + 5))
+    assert (stored, tools) == explicit == ([with_null], [])
+    assert "content" not in message
+    with pytest.raises(LocalTokenizerInvalidInputError):
+        snapshot_request([{**message, "role": "user"}], [], cfg, _Job(monotonic() + 5))
