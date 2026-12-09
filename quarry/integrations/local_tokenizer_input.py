@@ -85,10 +85,10 @@ def snapshot_request(messages, tools, config: LocalTokenizerConfig, job: _Job) -
             any(type(key) is not str for key in message)
             or not set(message)
             <= {"role", "content", "name", "tool_calls", "tool_call_id", "function_call"}
-            or not {"role", "content"} <= set(message)
+            or "role" not in message
         ):
             _invalid()
-        role, content = message["role"], message["content"]
+        role, content = message["role"], message.get("content")
         if type(role) is not str or role not in {
             "system",
             "developer",
@@ -97,6 +97,10 @@ def snapshot_request(messages, tools, config: LocalTokenizerConfig, job: _Job) -
             "tool",
             "function",
         }:
+            _invalid()
+        if "content" not in message and not (
+            role == "assistant" and ("tool_calls" in message or "function_call" in message)
+        ):
             _invalid()
         if type(content) is not str and not (
             content is None and ("tool_calls" in message or "function_call" in message)
@@ -139,7 +143,9 @@ def snapshot_request(messages, tools, config: LocalTokenizerConfig, job: _Job) -
                 type(value) is not str for value in function.values()
             ):
                 _invalid()
-        kept_messages.append(clone(message))
+        kept_message = clone(message)
+        kept_message.setdefault("content", None)
+        kept_messages.append(kept_message)
     kept_tools = []
     for tool in tools:
         if (

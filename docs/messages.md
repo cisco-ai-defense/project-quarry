@@ -145,8 +145,8 @@ overlap. Exceeding 4,000,000 range work units raises an evaluation error and lea
 incomplete. Preparation yields for cancellation and checks the active evaluation deadline.
 A failed or cancelled split cancels and joins its owned token probes before returning, including
 when its caller repeats cancellation while probe cleanup is still running.
-Compiler identity is 31 with compiled-policy format 12. Earlier compiler versions and formats
-are explicitly refused; recompile their saved rule sources before loading them.
+Current policies use compiler 31 and compiled-policy format 12. Recompile earlier policies from
+their saved rule source before loading them.
 
 Empty parts have no effect. Source-backed parts must share one source; explicitly constructed text
 messages can be placed before, after, or between source views. Constructed roles are restricted to
@@ -155,6 +155,10 @@ tool IDs. Composition accepts at most 256 parts, 256 constructed messages, and 1
 overall. A tool response must still follow the selected assistant call it answers before the value
 can be sent to a model. Selections with repeated tool-call IDs or repeated results for one call are
 rejected before model dispatch.
+
+Conflicting variants that both retain the same tool-call or tool-result identity are refused
+when the conflict is found. A text-preserving copy of a tool result, rewritten to an ordinary
+non-tool role, can accompany the original result without duplicating its tool identity.
 
 Constructed messages have stable scan-local identity but no source coordinates. Their text is
 explicitly unmapped unless it was copied through a provenance-preserving field operation.
