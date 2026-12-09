@@ -82,6 +82,39 @@ def test_indexed_constructed_message_promotion_retains_its_own_text(restored, ex
     assert result.rule_matches == ["Outer"]
 
 
+@pytest.mark.parametrize("depth", [1, 2])
+@pytest.mark.parametrize("restored", [False, True])
+@pytest.mark.parametrize("explain", [False, True])
+def test_called_transform_uses_each_selected_conversation(tmp_path, depth, restored, explain):
+    source = (
+        'rule "Leaf" strings: $p="^needle$" regex '
+        'condition: len($p.spans(messages.transform("strip"))) == 1\n'
+        'rule "Caller" imports: leaf="Leaf" '
+        "condition: leaf(messages[:1]) and not leaf(messages[1:])"
+    )
+    if depth == 2:
+        source += '\nrule "Outer" imports: caller="Caller" condition: caller(messages)'
+    config = QuarryConfig.from_mapping(
+        {
+            "config_version": 2,
+            "transforms": {"strip": {"operations": [{"op": "strip"}]}},
+        },
+        tmp_path,
+        require_rules=False,
+    )
+    result = _policy(source, config, restored).scan(
+        {
+            "messages": [
+                {"role": "user", "content": " needle "},
+                {"role": "user", "content": " other "},
+            ]
+        },
+        explain=explain,
+    )
+    assert result.is_complete, result.evaluation_errors
+    assert result.rule_matches == ["Outer" if depth == 2 else "Caller"]
+
+
 @pytest.mark.parametrize("depth", [2, 3])
 @pytest.mark.parametrize("restored", [False, True])
 @pytest.mark.parametrize("explain", [False, True])
@@ -206,7 +239,7 @@ async def test_bound_message_promotion_preserves_partial_text_and_rejects_foreig
     assert promoted[0] is selected[0]
     assert promoted[0].content == "eedl"
     foreign = Messages.from_openai(CHAT["messages"])[1]
-    with pytest.raises(ValueError, match="owning selection"):
+    with pytest.raises(ValueError, match="not present"):
         await evaluate_model_expression(expression, context, bindings={"m": foreign})
 
 
