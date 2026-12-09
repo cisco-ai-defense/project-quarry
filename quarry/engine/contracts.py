@@ -63,7 +63,8 @@ if TYPE_CHECKING:
 # Compiler-24 stores computed message frames and grouped map values. Format 11 carries
 # the child plans for computed conditions.
 # Compiler-25 binds trim expressions to consuming model operation budgets.
-COMPILER_VERSION = "compiler-25"
+# Compiler-26 adds message-owned calls, scoped aggregates, and their graph checks.
+COMPILER_VERSION = "compiler-26"
 
 MAX_COMPUTED_CONDITIONS = 256
 MAX_COMPUTED_CONDITION_DEPTH = 16
