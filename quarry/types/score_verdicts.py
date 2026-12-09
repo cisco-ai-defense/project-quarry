@@ -63,12 +63,17 @@ def label_set(value: ScoreLabels | None) -> tuple[str, ...]:
     return () if value is None else (value,) if isinstance(value, str) else value
 
 
-def validate_score_sides(negative: ScoreLabels | None, positive: ScoreLabels | None) -> None:
+def validate_score_sides(
+    negative: ScoreLabels | None, positive: ScoreLabels | None, *, json_verdict: bool = False
+) -> None:
+    check_prefixes = not json_verdict and (
+        isinstance(negative, tuple) or isinstance(positive, tuple)
+    )
     for left in label_set(negative):
         for right in label_set(positive):
             if left == right:
                 raise ValueError("score positive and negative tokens must differ")
-            if left.startswith(right) or right.startswith(left):
+            if check_prefixes and (left.startswith(right) or right.startswith(left)):
                 raise ValueError("score labels on opposite sides must not prefix one another")
 
 

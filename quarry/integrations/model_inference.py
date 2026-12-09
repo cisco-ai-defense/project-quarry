@@ -83,6 +83,7 @@ from quarry.integrations.model_usage import (
     ModelPreparationFailure,
     ModelRetryHistory,
     ModelUsage,
+    track_model_call,
 )
 from quarry.integrations.model_window_evidence import record_window_result
 from quarry.integrations.model_window_input import WindowMemo, join_window_input, json_window_input
@@ -1465,15 +1466,15 @@ def _score_token_probability(
     probabilities: dict[str, float] = {}
     for item in alternatives:
         candidate = _response_value(item, "token")
-        probability = _logprob_probability(_response_value(item, "logprob"))
-        if not isinstance(candidate, str) or probability is None:
+        if not isinstance(candidate, str):
             continue
         candidate = str.__str__(candidate)
         if len(candidate) > 320:
             continue
         candidate = candidate.strip()
         if candidate in labels:
-            if candidate in probabilities:
+            probability = _logprob_probability(_response_value(item, "logprob"))
+            if candidate in probabilities or probability is None:
                 return None
             probabilities[candidate] = probability
     if any(label not in probabilities for label in labels):
@@ -2567,10 +2568,17 @@ class ModelInferenceBackend:
             operation_timeout = asyncio.timeout(timeout)
             try:
                 async with operation_timeout:
-                    raw = await _invoke_transform_adapter(
-                        name,
-                        lambda: adapter.transform(settings, deepcopy(snapshot), timeout=timeout),
-                    )
+                    try:
+                        raw = await _invoke_transform_adapter(
+                            name,
+                            lambda: adapter.transform(
+                                settings, deepcopy(snapshot), timeout=timeout
+                            ),
+                        )
+                    except TimeoutError as exc:
+                        # An adapter-raised timeout belongs to the shared work. A caller's
+                        # deadline cancels the body and raises from the surrounding context.
+                        raise transform_error(name, "timeout", "adapter timed out") from exc
                     try:
                         raise_if_evaluation_expired()
                     except QuarryTimeoutError as exc:
@@ -2816,12 +2824,14 @@ class ModelInferenceBackend:
             except TimeoutError as exc:
                 raise_if_evaluation_expired()
                 raise ModelUsage._timeout_error(
-                    model_id, retry_history.last_failure, retry_history.failed_attempts
+                    model_id,
+                    retry_history.last_failure,
+                    retry_history.failed_attempts,
                 ) from exc
             except LLMError as exc:
                 if exc.details.get("code") == "timeout":
-                    # Shared requests have their own provider budget. The waiting
-                    # caller still owns any earlier rule or scan deadline.
+                    # A shared request has its own provider budget. An earlier rule or
+                    # scan deadline still belongs to the caller waiting for that request.
                     raise_if_evaluation_expired()
                 # A request another alias started fails under that alias's name; report it
                 # under this caller's.
@@ -2902,15 +2912,16 @@ class ModelInferenceBackend:
         """Run one logical model call and normalize its final provider failure."""
 
         try:
-            return await self.model_usage.run(
-                rate_limit_model,
-                operation,
-                budget_alias=model_id,
-                operation_name=operation_name,
-                timeout=timeout,
-                retry_history=retry_history,
-                attempt_factory=attempt_factory,
-            )
+            with track_model_call():
+                return await self.model_usage.run(
+                    rate_limit_model,
+                    operation,
+                    budget_alias=model_id,
+                    operation_name=operation_name,
+                    timeout=timeout,
+                    retry_history=retry_history,
+                    attempt_factory=attempt_factory,
+                )
         except LLMError as exc:
             # Adapters know the physical provider model, while authored rules know only the
             # trusted Quarry alias. Rewrite only the structured leading model label; if an

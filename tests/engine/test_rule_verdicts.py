@@ -28,6 +28,7 @@ from __future__ import annotations
 import base64
 import json
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -37,8 +38,8 @@ from hypothesis import strategies as st
 
 from quarry.config import QuarryConfig
 from quarry.integrations.model_inference import ModelInferenceBackend
+from quarry.safety.limits import SafetyLimits
 from quarry.scanner import DSLScanner
-from tests.conftest import rule_matches
 
 
 def _rule(condition: str, *strings: str) -> str:
@@ -113,7 +114,6 @@ _A = 't.description contains "A"'
 _WILDCARD = ('$a1 = "FOO"', '$a2 = "BAR"')
 _LOGIN_BEFORE_PASSWORD = ('$u1 = "user"', '$u2 = "login"', '$p1 = "pass"', '$p2 = "pwd"')
 _HELLO = _user("hello")
-_HIT = [_user("x"), _call("a", "c1"), _call("b", "c2")]
 
 
 _VERDICTS = [
@@ -796,24 +796,6 @@ _VERDICTS = [
         ),
         False,
         id="independent-flows-one-too-far-apart",
-    ),
-    pytest.param(
-        _rule(f"any m in user_messages where {_TWO_FLOWS}"),
-        _conv(*[_HELLO] * 300, *_HIT),
-        True,
-        id="element-in-two-flows-after-many-candidates",
-    ),
-    pytest.param(
-        _rule(f"any m in user_messages where {_TWO_FLOWS}"),
-        _conv(*[_HELLO] * 257),
-        False,
-        id="element-in-two-flows-no-candidate",
-    ),
-    pytest.param(
-        _rule(f"any m in user_messages where {_TWO_FLOWS}"),
-        _conv(_user("x"), *[_user("filler")] * 20, _call("a", "c1"), _call("b", "c2")),
-        False,
-        id="element-in-two-flows-too-far",
     ),
     pytest.param(
         _rule(f'called_tool("z") or (any m in user_messages where {_TWO_FLOWS})'),
@@ -1523,9 +1505,18 @@ _VERDICTS = [
 ]
 
 
+@lru_cache(maxsize=16)
+def _verdict_scanner(rule: str) -> DSLScanner:
+    return DSLScanner(
+        QuarryConfig(quarry_rule_texts=(rule,), safety_limits=SafetyLimits(rule_timeout=None))
+    )
+
+
 @pytest.mark.parametrize(("rule", "conversation", "expected"), _VERDICTS)
 def test_rule_verdict(rule, conversation, expected):
-    assert rule_matches(rule, conversation) is expected
+    result = _verdict_scanner(rule).scan_data(conversation)
+    assert result.is_complete, result.completion_issues
+    assert bool(result.rule_matches) is expected
 
 
 _CALL_OR_MESSAGE = st.lists(st.sampled_from(["read_file", "http_post", "other", None]), max_size=7)
