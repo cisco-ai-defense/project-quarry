@@ -20,16 +20,15 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
-import orjson
 import pytest
 import yaml
 from hypothesis import HealthCheck
 from hypothesis import settings as hypothesis_settings
 
 from quarry.config import QuarryConfig
+from quarry.dsl import parser as dsl_parser
 from quarry.safety.limits import SafetyLimits
 from quarry.scanner import DSLScanner
-from quarry.sdk import QuarryGuard
 from quarry.types.results import Score, Span
 
 _PROPERTY_CHECKS = {
@@ -39,6 +38,25 @@ _PROPERTY_CHECKS = {
 hypothesis_settings.register_profile("default", max_examples=150, **_PROPERTY_CHECKS)
 hypothesis_settings.register_profile("deep", max_examples=5000, **_PROPERTY_CHECKS)
 hypothesis_settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "default"))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def cache_dsl_grammar(tmp_path_factory):
+    # Lark can reuse its grammar analysis while giving each scanner a fresh parser.
+    # Each pytest worker creates its own cache from the checked-in grammar.
+    cache_path = str(tmp_path_factory.mktemp("lark-grammar") / "lalr.cache")
+    create_parser = dsl_parser.Lark
+
+    def cached_parser(grammar, **options):
+        parser = create_parser(grammar, cache=cache_path, **options)
+        if not hasattr(parser, "ignore_tokens"):
+            # Lark restores ignored tokens on the lexer config when loading the cache.
+            parser.ignore_tokens = parser.lexer_conf.ignore
+        return parser
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(dsl_parser, "Lark", cached_parser)
+        yield
 
 
 @pytest.fixture
@@ -118,21 +136,6 @@ def scanner_from_rules(
     config = QuarryConfig.from_yaml(config_file)
     scanner = DSLScanner(config=config, **kwargs)
     return scanner
-
-
-def guard_from_config(tmp_path: Path, *rule_strings: str, **kwargs):
-    """Create a ``QuarryGuard`` from rule strings."""
-    rule_paths = []
-    for i, rule_text in enumerate(rule_strings):
-        rule_file = tmp_path / f"rule_{i}.rule"
-        rule_file.write_text(rule_text)
-        rule_paths.append(str(rule_file))
-
-    config_file = tmp_path / "config.yaml"
-    config_data = {"rules": rule_paths}
-    config_file.write_text(yaml.dump(config_data))
-
-    return QuarryGuard(str(config_file), **kwargs)
 
 
 @pytest.fixture
@@ -296,39 +299,11 @@ condition:
 
 
 @pytest.fixture
-def test_config():
-    """Return a default Quarry configuration."""
-    return QuarryConfig()
-
-
-@pytest.fixture
-def scanner_with_rules(tmp_path, sample_data_exfil_rule, sample_privesc_rule):
-    """Return a scanner loaded with sample rules."""
-    return scanner_from_rules(tmp_path, sample_data_exfil_rule, sample_privesc_rule)
-
-
-@pytest.fixture
-def guard_with_rules(tmp_path, sample_data_exfil_rule, sample_tool_shadowing_rule):
-    """Return a ``QuarryGuard`` loaded with sample rules."""
-    return guard_from_config(tmp_path, sample_data_exfil_rule, sample_tool_shadowing_rule)
-
-
-@pytest.fixture
 def temp_rule_file(tmp_path, sample_data_exfil_rule):
     """Create a temporary rule file."""
     rule_file = tmp_path / "test_rule.rule"
     rule_file.write_text(sample_data_exfil_rule)
     return rule_file
-
-
-@pytest.fixture
-def temp_conversation_file(tmp_path, sample_openai_conversation):
-    """Create a temporary conversation file."""
-    conv_file = tmp_path / "test_conversation.json"
-    conv_file.write_text(
-        orjson.dumps(sample_openai_conversation, option=orjson.OPT_INDENT_2).decode()
-    )
-    return conv_file
 
 
 @pytest.fixture

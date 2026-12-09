@@ -156,6 +156,7 @@ def requirements_from_specs(specs) -> dict[str, set[Any]]:
         "llm_complete_models": set(),
         "llm_token_models": set(),
         "model_classification_models": set(),
+        "legacy_model_classification_models": set(),
         "model_span_models": set(),
         "text_resources": set(),
         "transforms": set(),
@@ -183,6 +184,7 @@ def requirements_from_specs(specs) -> dict[str, set[Any]]:
             requirements["functions"].add(detector)
         if detector in model_functions:
             _record_model_requirement(requirements, spec.detector_arg, "classify")
+            requirements["legacy_model_classification_models"].add(spec.detector_arg)
         elif detector in score_functions:
             _record_model_requirement(requirements, spec.detector_arg, "score")
         elif detector in completion_functions:
@@ -286,6 +288,7 @@ class ResourceManager:
             "llm_complete_models": set(),
             "llm_token_models": set(),
             "model_classification_models": set(),
+            "legacy_model_classification_models": set(),
             "model_span_models": set(),
             "text_resources": set(),
             "transforms": set(),
@@ -355,14 +358,7 @@ class ResourceManager:
                 )
                 classifiers = self._required_models_from_calls(classification_calls)
                 requirements["model_classification_models"].update(classifiers)
-                # Existing classifier-span artifacts retain their exact requirement
-                # shape. Only the new explicit external mode needs to distinguish
-                # a legacy classifier call from its span-only requirement.
-                requirements["model_operations"].update(
-                    (alias, "classify")
-                    for alias in classifiers
-                    if self._is_external_span_model(alias)
-                )
+                requirements["legacy_model_classification_models"].update(classifiers)
 
             if model_calls:
                 self.requires_model_inference = True
@@ -567,6 +563,7 @@ class ResourceManager:
                 self._is_external_span_model(alias)
                 and (alias, "spans") in operations
                 and (alias, "classify") not in operations
+                and alias not in requirements.get("legacy_model_classification_models", ())
             )
         }
 
