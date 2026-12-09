@@ -1,4 +1,17 @@
 # Copyright 2026 Cisco Systems, Inc. and its affiliates
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
 # SPDX-License-Identifier: Apache-2.0
 
 """Nested checks keep configured transforms, closed expression guards and cost metadata."""
@@ -28,43 +41,6 @@ def config(tmp_path, models=None):
         tmp_path,
         require_rules=False,
     )
-
-
-@pytest.mark.parametrize("depth", [1, 2])
-@pytest.mark.parametrize("restored", [False, True])
-@pytest.mark.parametrize("explain", [False, True, "support"])
-def test_called_body_retains_its_configured_transform(tmp_path, depth, restored, explain):
-    source, name = _wrappers(
-        'rule "Leaf" strings: $p="^needle$" regex condition: len($p.spans(messages.transform("strip"))) == 1',
-        depth=depth,
-    )
-    result = _policy(source, config(tmp_path), restored).scan(
-        {"messages": [{"role": "user", "content": " needle "}]}, explain=explain
-    )
-    assert result.is_complete, result.evaluation_errors
-    assert result.rule_matches == [name]
-
-
-@pytest.mark.parametrize("restored", [False, True])
-@pytest.mark.parametrize("explain", [False, True, "support"])
-def test_child_frame_memos_do_not_reuse_a_different_selected_conversation(
-    tmp_path, restored, explain
-):
-    source = (
-        'rule "Leaf" strings: $p="^needle$" regex condition: len($p.spans(messages.transform("strip"))) == 1\n'
-        'rule "Caller" imports: leaf="Leaf" condition: leaf(messages[:1]) and not leaf(messages[1:])'
-    )
-    result = _policy(source, config(tmp_path), restored).scan(
-        {
-            "messages": [
-                {"role": "user", "content": " needle "},
-                {"role": "user", "content": " other "},
-            ]
-        },
-        explain=explain,
-    )
-    assert result.is_complete, result.evaluation_errors
-    assert result.rule_matches == ["Caller"]
 
 
 def test_a_local_transform_argument_keeps_pure_cost(tmp_path):

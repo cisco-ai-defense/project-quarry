@@ -292,6 +292,19 @@ class Reporter:
         return 1 if self.failed else 0
 
 
+def _declared_inputs_config(rule_file: Path) -> QuarryConfig | None:
+    """The example config whose declared inputs a rule reads, if its example has one."""
+    for parent in rule_file.parents:
+        if parent == EXAMPLES_DIR:
+            return None
+        config_file = parent / "config.yaml"
+        if config_file.is_file():
+            if "inputs" not in (yaml.safe_load(config_file.read_text()) or {}):
+                return None
+            return QuarryConfig.from_yaml(config_file)
+    return None
+
+
 def check_manifest(reporter: Reporter) -> None:
     """Keep the shipped example inventory fixed until it is deliberately reviewed."""
     groups = ("rules", "datasets", "support")
@@ -344,10 +357,14 @@ def check_manifest(reporter: Reporter) -> None:
         ),
     )
 
+    parser = DSLParser()
     compile_errors = []
     for name in manifest["rules"]:
         try:
-            compiled = compile_rule(DSLParser().parse((root / name).read_text()))
+            if (config := _declared_inputs_config(root / name)) is not None:
+                DSLScanner(replace(config, quarry_rules_paths=(root / name,)))
+                continue
+            compiled = compile_rule(parser.parse((root / name).read_text()))
             if not compiled.ok:
                 compile_errors.append(
                     (name, [item.message for item in compiled.diagnostics.errors])
@@ -466,12 +483,11 @@ def check_general_scanner(reporter: Reporter) -> None:
             quarry_rules_paths=template.quarry_rules_paths,
         )
         scanner = DSLScanner(config=config, model_inference_backend=_model_backend(config))
+        parser = DSLParser()
         excluded_files = [*POLICY_RULES_DIR.glob("*.rule"), *LEGACY_RULES_DIR.glob("*.rule")]
-        excluded_names = {DSLParser().parse(path.read_text()).name for path in excluded_files}
+        excluded_names = {parser.parse(path.read_text()).name for path in excluded_files}
         loaded_names = set(scanner.loaded_rules)
-        expected_names = {
-            DSLParser().parse(path.read_text()).name for path in RULES_DIR.glob("*.rule")
-        }
+        expected_names = {parser.parse(path.read_text()).name for path in RULES_DIR.glob("*.rule")}
         reporter.record(
             loaded_names == expected_names,
             "general scanner loads every shared rule",

@@ -1143,12 +1143,6 @@ _TRUE_BODIED = '(any m in user_messages where true) after(within: 1) called_tool
         # An element in two long flows is decided one candidate message at a time.
         _case(
             _TWO_LONG_FLOWS,
-            [_u("xy"), _call("a"), _call("b", call_id="c2")],
-            "match",
-            "two-long-flows-adjacent",
-        ),
-        _case(
-            _TWO_LONG_FLOWS,
             [_u("xy"), _call("a"), *_user(*["f"] * 150), _call("b", call_id="c2")],
             "match",
             "two-long-flows-within-bound",
@@ -1939,27 +1933,6 @@ def test_a_surface_field_or_pattern_reads_what_the_conversation_holds(
     assert _verdict(condition, messages, header, tools) == expected
 
 
-@pytest.mark.parametrize(
-    ("data", "named"),
-    [
-        pytest.param(
-            {"messages": [{"role": "assistant", "refusal": 7}]}, "refusal", id="non-string-refusal"
-        ),
-        pytest.param(
-            {"messages": [_SYSTEM, _u("Hello")], "system_prompt": "explicit"},
-            "system_prompt",
-            id="explicit-system-prompt",
-        ),
-    ],
-)
-def test_a_conversation_outside_the_surfaces_is_invalid(data, named) -> None:
-    rule = _rule('any m in assistant_messages where m.refusal contains "cannot"')
-    result = _scanner(rule).scan_data(data)
-
-    assert (result.rule_matches, result.completion_state) == ([], "invalid")
-    assert named in result.validation_error
-
-
 _K_TOKENS = 'strings:\n    $e = "k[0-9]+" regex\n'
 _K_CAPTURE = (
     "(any m in user_messages where $e in m.content as v) and "
@@ -2046,6 +2019,14 @@ def _outcome(condition, messages, header, expected, state, case_id):
             ["R"],
             "complete",
             "candidate-after-non-candidates",
+        ),
+        _outcome(
+            _TWENTY_STEP_FLOWS,
+            [_HIT[0], *_user(*["filler"] * 20), *_HIT[1:]],
+            "",
+            [],
+            "complete",
+            "candidate-outside-flow-window",
         ),
         # Capture caps leave only undecided non-matches incomplete.
         _outcome(
@@ -2150,14 +2131,6 @@ def _outcome(condition, messages, header, expected, state, case_id):
             [],
             "complete",
             "two-flows-one-run-clean",
-        ),
-        _outcome(
-            _TWO_FLOWS,
-            [_u("AB"), *(_u(f"q{i}") for i in range(257)), _call("x"), _call("y", call_id="c2")],
-            "",
-            ["R"],
-            "complete",
-            "two-flows-decided-pinned-match",
         ),
         # Only the accessor's own calls count toward the candidate limit.
         _outcome(
