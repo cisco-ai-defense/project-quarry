@@ -637,15 +637,10 @@ class DSLScanner:
             source = f"inline:{i}"
             parsed_rules.extend((rule, source) for rule in self._parse_rule_text(rule_text, source))
 
-        for rule, _source in parsed_rules:
+        for rule, source in parsed_rules:
             self.input_registry.rewrite_rule(rule)
-            names = {
-                name
-                for value in (rule.strings or {}).values()
-                if isinstance(value, tuple) and len(value) == 2
-                for name in getattr(value[1], "checks", ())
-            }
-            self._require_pattern_checks(names, rule.name, _source)
+            if entry_rule is None:
+                self._require_rule_pattern_checks(rule, source)
 
         # Reject a duplicate rule name across files up front: silently overwriting would make
         # which rule "wins" depend on load order (fail closed for deterministic loading).
@@ -681,7 +676,9 @@ class DSLScanner:
 
         if self.config.local_match_work is not None:
             self.config.local_match_work.validate_rules(
-                tuple(rule.name for rule, _ in parsed_rules)
+                (entry_rule,)
+                if entry_rule is not None
+                else tuple(rule.name for rule, _ in parsed_rules)
             )
 
         adapter_kwargs: dict[str, Any] = (
@@ -703,10 +700,11 @@ class DSLScanner:
         rules = link_public_rule_calls(rules, active_sources)
         if entry_rule is not None:
             if entry_rule not in rules:
-                raise ValueError(f"No compiled entry rule named {entry_rule!r}")
+                raise ValueError(f"entry_rule does not name a compiled rule: {entry_rule!r}")
             # Linking embeds the selected rule’s helpers in its condition.
             rules = {entry_rule: rules[entry_rule]}
             active_sources = {entry_rule: active_sources[entry_rule]}
+            self._require_rule_pattern_checks(rules[entry_rule], active_sources[entry_rule])
         for rule in rules.values():
             source = active_sources[rule.name]
             self._validate_rule(rule, source)
@@ -922,6 +920,15 @@ class DSLScanner:
             "Live rule reload is unsupported; construct a new DSLScanner "
             "and atomically replace the host reference"
         )
+
+    def _require_rule_pattern_checks(self, rule: DSLRule, source: str) -> None:
+        names = {
+            name
+            for value in (rule.strings or {}).values()
+            if isinstance(value, tuple) and len(value) == 2
+            for name in getattr(value[1], "checks", ())
+        }
+        self._require_pattern_checks(names, rule.name, source)
 
     def _require_pattern_checks(self, names, rule_name: str, source: str) -> None:
         missing = sorted(set(names) - self.pattern_backend.pattern_checks.keys())
