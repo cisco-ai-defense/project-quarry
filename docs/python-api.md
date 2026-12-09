@@ -40,6 +40,49 @@ print(result.rule_matches, result.detailed_matches, result.outputs)
 
 `scan_data_async` serves async applications. `ScanResult.completion_state` is `complete`, `invalid`, or `incomplete`; `is_complete` is true only for an authoritative result. Explain evidence and typed `outputs` follow the same status rule.
 
+When constructing `SafetyLimits` in Python, `max_total_size` must be a nonnegative integer;
+booleans, floats, strings and `None` raise `ValueError` at construction. Zero is a real budget
+that rejects nonempty input. To disable limit enforcement for trusted input, set
+`enforce_limits=False` with a valid budget.
+
+### Scan timing and model usage
+
+`ScanResult.scan_time` is the bounded, finite, nonnegative monotonic duration for the scan.
+`ScanResult.rule_timings` is either `None` or a map from each started rule to its monotonic
+evaluation duration; concurrent rule durations can overlap and therefore need not sum to
+`scan_time`. `scan_batch_data` reports the monotonic elapsed time of the whole ordered batch and
+the average duration of each rule across child results that started it. Validation or selection
+failures before rule execution have no rule timings.
+
+`ScanResult.model_usage` is always present. It contains bounded provider-neutral physical
+adapter-attempt counts:
+
+```python
+{
+    "calls": 1,
+    "records": [{"model": "judge", "operation": "score", "calls": 1}],
+    "truncated": False,
+}
+```
+
+The `model` value is the configured public alias, never a provider model name. Records use only
+the generic operations `score`, `classify`, `complete`, and `input_tokens`. The summary does not
+contain prompts, model content, responses, endpoints, credentials, trace data, or pricing.
+Telemetry is diagnostic and never changes a verdict or completion state. `ScanResult.batch_size` records the submitted conversation count for batch scans (zero for an empty batch), and is `None` for individual scans and older saved results. CSV match rows retain only their original rule's timing, including batch averages; a result without matches retains its complete timing map in its single CSV row.
+
+When `fail_on_timeout` raises `QuarryTimeoutError`, `error.scan_result` (also available as
+`error.result`) may carry a partial timing and model-usage snapshot. A timeout during
+clock-feed preflight can occur before a snapshot is attached. File and batch wrappers retain
+available telemetry in their returned incomplete results along with the failure category and
+exception text.
+For a `CompiledPolicy` batch, a timeout on a later item aggregates the completed prefix and the
+current timed-out item once: `scan_time` is their saturated sum, each `rule_timings` value is the
+average across observed items that started that rule, and `model_usage` is the bounded merge in
+input order. An unstarted current item contributes zero.
+
+See [scan telemetry](PLUGIN.md#scan-telemetry) for exact retry, cache, shared-call, cancellation,
+batch, saturation, and CLI/plugin serialization semantics.
+
 Set `logical_reads=True` on scanner or compiled-policy scans to attach optional input-read
 snapshots. See [logical reads](logical-reads.md) for exact coverage unions, requesting-reader
 attribution, host reference token maps, limits and collection-lifetime semantics.
@@ -129,6 +172,11 @@ stage; a later scan execution failure retains its exception-based category.
 
 ## Prepared policies
 
+For a source with imported helpers, pass the entry rule's name with
+`compile_policy(source, entry_rule="Entry")`. Helpers can be in the same source
+or in the configured rule files. The saved policy contains the entry rule's
+compiled checks, including the imported checks.
+
 `compile_policy(source, policy_parameters=...)` creates a reusable `CompiledPolicy`. Supply scan parameters with `policy.scan(conversation, parameters=...)` or its async and batch methods. A prepared policy can report its decision tree and produce versioned bytes:
 
 ```python
@@ -146,7 +194,7 @@ result.raise_for_status()
 
 Authenticate stored compiled bytes before passing them to the loader. The loader checks the wire version, compiler version, rule requirement, and runtime resource identity; it does not prove arbitrary bytes came from your build. Recompile source after an incompatible version change. Policies with bound text parameters also require the host to manage their evidence key and follow the loader's key requirements.
 
-Earlier compiler-12, format-9 chat policies omit flow preflight metadata. The loader preserves their bytes and policy identity without recompiling source. Policies that read declared inputs or order input items require that metadata; recompile their source if it is absent. Unsupported compiler versions are rejected explicitly.
+The loader accepts compiler-24, format-11 policies. The format preserves source-declared resources even when constant folding removes the corresponding expression. The loader preserves the serialized bytes and policy identity of compatible chat-only artifacts that omit flow preflight metadata. Policies that read declared inputs or order input items require that metadata. Recompile earlier policies from their rule source.
 
 See [parameters](parameters.md) for binding and digest behavior. Public result, exception, conversation, and message types are exported from `quarry`; configuration classes live in `quarry.config`.
 

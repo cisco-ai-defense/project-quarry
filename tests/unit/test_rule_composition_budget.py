@@ -7,6 +7,7 @@ import pytest
 
 from quarry.dsl import composition
 from quarry.dsl.parser import DSLParser
+from quarry.engine import lower
 from quarry.engine.budget import WorkBudget, spending
 from quarry.engine.lower import compile_core
 from quarry.types.exceptions import RuleValidationError
@@ -63,6 +64,26 @@ def test_compilation_counts_work_in_its_enclosing_budget():
         result = compile_core(rule)
     assert result.ok, result.diagnostics.errors
     assert budget.used > 0
+
+
+def test_called_rule_compilation_uses_the_root_attempt_budget(monkeypatch):
+    rules = module(
+        'rule "Leaf" condition: user_said("needle")\n'
+        'rule "Caller" imports: leaf = "Leaf" condition: leaf(messages)'
+    )
+    linked = composition.link_public_rule_calls(rules, {})
+    compile_attempt = lower._compile
+    budgets = []
+
+    def observe(rule, budget, *args, **kwargs):
+        budgets.append(budget)
+        return compile_attempt(rule, budget, *args, **kwargs)
+
+    monkeypatch.setattr(lower, "_compile", observe)
+    result = compile_core(linked["Caller"])
+    assert result.ok, result.diagnostics.errors
+    assert len(budgets) >= 2
+    assert all(budget is budgets[0] for budget in budgets[1:])
 
 
 def test_small_composition_retains_a_valid_compiled_check(monkeypatch):

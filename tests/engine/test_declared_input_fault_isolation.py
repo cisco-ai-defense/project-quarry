@@ -14,7 +14,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Declared inputs preserve lazy argument faults and independent source clocks."""
+"""Declared inputs preserve eager chat validation and independent source clocks."""
 
 from copy import deepcopy
 from dataclasses import replace
@@ -86,19 +86,19 @@ def _configuration(source: str, feature: str):
 
 
 @pytest.mark.parametrize(
-    "condition",
+    ("condition", "reads_bad_arguments", "matches"),
     [
-        'called_tool("lookup") and called_tool("search")',
-        'any c in get_tool_calls("lookup") where c.arguments.q contains "hi"',
-        'any c in get_tool_calls("search") where c.arguments.q contains "hi"',
+        ('called_tool("lookup") and called_tool("search")', False, True),
+        ('any c in get_tool_calls("lookup") where c.arguments.q contains "hi"', True, False),
+        ('any c in get_tool_calls("search") where c.arguments.q contains "hi"', False, True),
     ],
 )
 @pytest.mark.parametrize("feature", ["declared", "adapter"])
 @pytest.mark.parametrize("restored", [False, True])
 @pytest.mark.parametrize("explain", [False, True])
-@pytest.mark.parametrize("arguments", ["{not valid json", "[]"])
-def test_chat_argument_reads_do_not_depend_on_unread_features(
-    condition, feature, restored, explain, arguments
+@pytest.mark.parametrize("arguments", ["{not valid json", "[]", '{"q":1e999}'])
+def test_chat_argument_decoding_is_local_to_the_rule_that_reads_it(
+    condition, reads_bad_arguments, matches, feature, restored, explain, arguments
 ):
     source = f'rule "Chat" condition: {condition}'
     config, adapters = _configuration(source, feature)
@@ -112,11 +112,13 @@ def test_chat_argument_reads_do_not_depend_on_unread_features(
         result = DSLScanner(config, input_adapters=adapters).scan_data(
             _chat(arguments), enable_explain=explain
         )
-    assert result.is_complete and result.validation_error is None
-    # Freeform text and non-object JSON expose no named fields; they are not faults.
-    reads_empty_arguments = 'get_tool_calls("lookup")' in condition
-    assert result.rule_matches == ([] if reads_empty_arguments else ["Chat"])
-    assert not result.failures
+    faults = reads_bad_arguments and arguments == '{"q":1e999}'
+    assert result.completion_state == ("incomplete" if faults else "complete")
+    assert result.rule_matches == (["Chat"] if matches else [])
+    assert result.validation_error is None
+    assert set(result.evaluation_errors or {}) == ({"Chat"} if faults else set())
+    if faults:
+        assert result.evaluation_error_categories["Chat"] == "invalid_input"
 
 
 @pytest.mark.parametrize("adapted", [False, True])
@@ -130,7 +132,8 @@ def test_bad_chat_arguments_do_not_fail_independent_inputs_tools_or_constants(
         inputs=INPUTS,
         safety_limits=SafetyLimits(rule_timeout=None),
         quarry_rule_texts=(
-            'rule "Chat" condition: any c in get_tool_calls("lookup") where c.arguments.q == "hi"',
+            'rule "Chat" condition: any c in get_tool_calls("lookup") where c.arguments.q contains "hi"',
+            'rule "NameOnly" condition: called_tool("lookup")',
             'rule "Memory" condition: any w in memory.writes where w.content == "safe"',
             'rule "Tools" condition: any t in tools where t.name == "lookup"',
             'rule "Constant" condition: true',
@@ -139,14 +142,14 @@ def test_bad_chat_arguments_do_not_fail_independent_inputs_tools_or_constants(
     )
     data = {"memory": MEMORY, "tools": TOOLS}
     if adapted:
-        data["native"] = _chat('{"q":NaN}')
+        data["native"] = _chat('{"q":1e999}')
     else:
-        data.update(_chat('{"q":NaN}'))
-    subset = {"Memory", "Tools", "Constant"} | ({"Chat"} if selected_chat else set())
+        data.update(_chat('{"q":1e999}'))
+    subset = {"Memory", "Tools", "Constant", "NameOnly"} | ({"Chat"} if selected_chat else set())
     result = DSLScanner(
         config, input_adapters={"owned-chat": ChatAdapter()} if adapted else {}
     ).scan_data(data, enable_explain=explain, rules_subset=subset)
-    assert set(result.rule_matches) == {"Memory", "Tools", "Constant"}
+    assert set(result.rule_matches) == {"Memory", "Tools", "Constant", "NameOnly"}
     assert result.completion_state == ("incomplete" if selected_chat else "complete")
     assert set(result.evaluation_errors or {}) == ({"Chat"} if selected_chat else set())
 
@@ -230,22 +233,20 @@ def test_clock_projection_does_not_hide_bad_timeline_structure(problem):
 
 
 @pytest.mark.parametrize("bounded", [False, True])
-@pytest.mark.parametrize("fault", ["wire", "decoded"])
-def test_bad_chat_does_not_poison_an_independent_input_only_clock(bounded, fault):
+def test_bad_chat_does_not_poison_an_independent_input_only_clock(bounded):
     op = "after(within: 3)" if bounded else "after"
     config = QuarryConfig(
         config_version=2,
         inputs=INPUTS,
         safety_limits=SafetyLimits(rule_timeout=None),
         quarry_rule_texts=(
-            'rule "Chat" condition: any c in get_tool_calls("lookup") where c.arguments.q == "hi"',
+            'rule "Chat" condition: any c in get_tool_calls("lookup") where c.arguments.q contains "hi"',
+            'rule "NameOnly" condition: called_tool("lookup")',
             f'rule "Flow" condition: (any w in memory.writes where w.id == "w2") {op} (any w in memory.writes where w.id == "w1")',
             'rule "Constant" condition: true',
         ),
     )
-    data = _chat('{"q":NaN}')
-    if fault == "wire":
-        data["messages"][0]["role"] = 4
+    data = _chat('{"q":1e999}')
     data.update(
         {
             "memory": {"writes": [{"id": name, "content": "safe"} for name in ["w1", "w2"]]},
@@ -260,11 +261,9 @@ def test_bad_chat_does_not_poison_an_independent_input_only_clock(bounded, fault
         }
     )
     result = DSLScanner(config).scan_data(data)
-    # A semantic argument fault leaves every clock item present; a structural chat
-    # fault makes a bounded clock incomplete while leaving an unbounded flow usable.
-    unknown_clock = fault == "wire" and bounded
-    assert set(result.rule_matches) == ({"Constant"} if unknown_clock else {"Constant", "Flow"})
-    assert set(result.evaluation_errors) == ({"Chat", "Flow"} if unknown_clock else {"Chat"})
+    assert set(result.rule_matches) == {"Constant", "Flow", "NameOnly"}
+    assert set(result.evaluation_errors) == {"Chat"}
+    assert result.evaluation_error_categories["Chat"] == "invalid_input"
 
 
 def test_valid_wide_argument_values_keep_exact_comparisons_with_declared_inputs():
@@ -300,9 +299,9 @@ def test_valid_clock_items_are_still_counted_by_bounded_flows(intervening_item):
 
 
 @pytest.mark.parametrize("feature", ["declared", "adapter"])
-def test_argument_size_limits_precede_lazy_decode(feature, monkeypatch):
+def test_argument_size_limits_precede_argument_decode(feature, monkeypatch):
     config, adapters = _configuration(
-        'rule "Chat" condition: any c in get_tool_calls("lookup") where c.arguments.q == "hi"',
+        'rule "Chat" condition: any c in get_tool_calls("lookup") where c.arguments.q contains "hi"',
         feature,
     )
     config = replace(
@@ -320,25 +319,20 @@ def test_argument_size_limits_precede_lazy_decode(feature, monkeypatch):
 
 @pytest.mark.parametrize("restored", [False, True])
 @pytest.mark.parametrize("explain", [False, True])
-@pytest.mark.parametrize("arguments", ["{not valid json", '{"q":NaN}'])
-def test_raw_model_input_does_not_force_argument_decoding(
-    restored, explain, arguments, monkeypatch
-):
+def test_bad_chat_cannot_reach_a_model_or_explanation_call(restored, explain, monkeypatch):
     from quarry.integrations import model_inference
-    from tests.unit.model_fakes import classification
 
-    class RawRecorder:
+    class NoDispatch:
         def __init__(self):
-            self.requests = []
+            self.calls = 0
 
-        async def classify_messages(self, config, messages, tools, *, timeout=None):
-            assert tools == []
-            self.requests.append(deepcopy(messages))
-            return classification(0.9)
+        async def score(self, *args, **kwargs):
+            self.calls += 1
+            raise AssertionError("malformed chat reached a model")
 
-    adapter = RawRecorder()
+    adapter = NoDispatch()
     monkeypatch.setattr(model_inference, "_default_adapters", lambda: {"owned": adapter})
-    source = 'rule "Model" condition: model("judge").classify(messages) > 0.5'
+    source = 'rule "Model" condition: model("judge").score(messages, "Assess the sample") > 0.5'
     config = QuarryConfig.from_mapping(
         {
             "config_version": 2,
@@ -348,7 +342,11 @@ def test_raw_model_input_does_not_force_argument_decoding(
                 "judge": {
                     "adapter": "owned",
                     "model": "owned-score",
-                    "classify": {"class_index": 0},
+                    "score": {
+                        "message_builder": "constitution",
+                        "boundary_seed": 9,
+                        "tokens": {"negative": "0", "positive": "1"},
+                    },
                 }
             },
         },
@@ -356,11 +354,13 @@ def test_raw_model_input_does_not_force_argument_decoding(
         require_rules=False,
     )
     config = replace(config, quarry_rule_texts=(source,))
+    chat = _chat("{not valid json")
+    chat["messages"][0]["tool_calls"][0]["function"]["arguments"] = 17
     if restored:
         policy = compile_policy(source, runtime_config=config)
         policy = load_compiled_policy(policy.to_bytes(), runtime_config=config)
-        result = policy.scan(_chat(arguments), explain=explain)
+        result = policy.scan(chat, explain=explain)
     else:
-        result = DSLScanner(config).scan_data(_chat(arguments), enable_explain=explain)
-    assert result.is_complete and result.rule_matches == ["Model"]
-    assert adapter.requests == [_chat(arguments)["messages"]]
+        result = DSLScanner(config).scan_data(chat, enable_explain=explain)
+    assert not result.is_complete and result.rule_matches == []
+    assert adapter.calls == 0
