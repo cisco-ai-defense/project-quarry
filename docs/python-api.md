@@ -83,6 +83,10 @@ input order. An unstarted current item contributes zero.
 See [scan telemetry](PLUGIN.md#scan-telemetry) for exact retry, cache, shared-call, cancellation,
 batch, saturation, and CLI/plugin serialization semantics.
 
+Set `logical_reads=True` on scanner or compiled-policy scans to attach optional input-read
+snapshots. See [logical reads](logical-reads.md) for exact coverage unions, requesting-reader
+attribution, host reference token maps, limits and collection-lifetime semantics.
+
 ## Typed scan failures
 
 `result.failures` is an immutable tuple of `ScanFailure` records. Each record has a
