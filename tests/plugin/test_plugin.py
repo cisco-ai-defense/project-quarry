@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import tomllib
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, get_args
@@ -496,6 +497,7 @@ async def test_only_the_scan_that_starts_a_shared_call_counts_it(tmp_path, monke
         "conversation": _users("shared telemetry sample"),
         "explain": False,
     }
+    host = asyncio.get_running_loop()
     joined = asyncio.Event()
     waits = 0
     original_wait = result_cache._wait
@@ -504,7 +506,7 @@ async def test_only_the_scan_that_starts_a_shared_call_counts_it(tmp_path, monke
         nonlocal waits
         waits += 1
         if waits == 2:
-            joined.set()
+            host.call_soon_threadsafe(joined.set)
         return await original_wait(pending)
 
     monkeypatch.setattr(result_cache, "_wait", observed_wait)
@@ -548,7 +550,8 @@ async def test_timed_out_scan_marks_its_late_shared_retry_as_partial(tmp_path, m
         "conversation": _users("synthetic retry sample"),
         "explain": False,
     }
-    owner_timed_out = asyncio.Event()
+    host = asyncio.get_running_loop()
+    owner_timed_out: Future[None] = Future()
     joined = asyncio.Event()
     original_wait = result_cache._wait
     waits = 0
@@ -557,9 +560,9 @@ async def test_timed_out_scan_marks_its_late_shared_retry_as_partial(tmp_path, m
         nonlocal waits
         waits += 1
         if waits == 1:
-            await owner_timed_out.wait()
+            await asyncio.wrap_future(owner_timed_out)
             raise QuarryTimeoutError("Synthetic owner deadline")
-        joined.set()
+        host.call_soon_threadsafe(joined.set)
         return await original_wait(pending)
 
     monkeypatch.setattr(result_cache, "_wait", wait)
@@ -569,7 +572,7 @@ async def test_timed_out_scan_marks_its_late_shared_retry_as_partial(tmp_path, m
         await adapter.started.wait()
         waiter = tasks.create_task(plugin.scan(**arguments))
         await joined.wait()
-        owner_timed_out.set()
+        owner_timed_out.set_result(None)
         owner_result = await owner
         assert adapter.calls == 1
         adapter.release.set()
