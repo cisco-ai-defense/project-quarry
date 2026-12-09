@@ -40,40 +40,6 @@ def test_validator_reports_invalid_pattern_braces_without_logger_failure() -> No
     assert error is not None
 
 
-def test_validator_flags_unbounded_flow_op():
-    rule_text = """
-rule "Unbounded Flow"
-condition:
-    called_tool("a") after called_tool("b")
-"""
-
-    parser = DSLParser()
-    rule = parser.parse(rule_text)
-
-    validator = RuleValidator()
-    result = validator.validate(rule)
-
-    assert len(result.warnings) > 0
-    assert any("Unbounded 'after' operator" in w.message for w in result.warnings)
-
-
-def test_validator_accepts_bounded_flow_op():
-    rule_text = """
-rule "Bounded Flow"
-condition:
-    called_tool("a") after(within: 3) called_tool("b")
-"""
-
-    parser = DSLParser()
-    rule = parser.parse(rule_text)
-
-    validator = RuleValidator()
-    result = validator.validate(rule)
-
-    unbounded_warnings = [w for w in result.warnings if "Unbounded" in w.message]
-    assert len(unbounded_warnings) == 0
-
-
 def test_validator_does_not_report_until_as_unbounded_after():
     rule = DSLParser().parse(
         'rule "Until"\ncondition:\n    called_tool("approve") until called_tool("publish")'

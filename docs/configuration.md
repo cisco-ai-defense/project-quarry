@@ -24,7 +24,13 @@ Quarry sorts discovered rule files and rejects duplicate names. A directory load
 
 The scanner validates and compiles selected rules before it accepts scans. The compiler also applies its own work and state limits to prevent rules with excessive automaton construction cost. A compile failure blocks the candidate rule generation. Input limits and scan deadlines apply when conversations arrive. `max_total_size` measures the aggregate in-memory footprint that validation and canonicalization materialize: each repeated container occurrence is charged separately, while shared immutable scalars may be identity-deduplicated. Use the message, tool-call, and per-item limits alongside it. Breaching an input limit always fails the scan. Keep limits enabled for input you do not control, and call `ScanResult.raise_for_status()` before using matches.
 
-Raw conversation objects must use exact built-in `dict` and `list` containers and exact string object keys. Mapping wrappers and container subclasses are rejected without invoking their accessors. Tool schemas receive JSON type, cycle, depth and aggregate-work validation before canonicalization. Invalid plugin inputs have no verdict or conversation digest and are never hashed for exploration.
+Span `any` and `all` can stream pattern-derived spans, including compatible unions and
+filters, even with `enforce_limits: true`. They can stop when their answer is known and
+remain subject to the rule deadline. Materialized span collections, including those used
+by `collect:`, are subject to `max_comprehension_size` when limits are enabled.
+A materialized `union()` counts distinct spans across its inputs.
+
+Raw conversation objects must use exact built-in `dict` and `list` containers and exact string object keys. Mapping wrappers and container subclasses are rejected without invoking their accessors. Tool schemas receive JSON type, cycle, depth and aggregate-work validation before canonicalization. An input rejected before scanning has no verdict or conversation digest and is never hashed for exploration. Declared sections are validated only when read by a selected rule; see [inputs](inputs.md).
 
 ## Named text
 
@@ -352,7 +358,9 @@ models:
 ```
 
 Declaration order does not matter. Nested mappings merge recursively and the child value wins.
-Setting a field or section to `null` removes the inherited value. `description` belongs to one
+Setting a field or section to `null` removes the inherited value. Setting an optional section
+(`tokens`, `score`, `classify`, `spans` or `complete`) to `null` when no parent defines it, for example
+because an ancestor already removed it, leaves it absent. `description` belongs to one
 runtime alias, cannot appear in a template, and is not inherited when one model extends another.
 Template and model names share one namespace. Unknown parents, duplicate names, inheritance cycles,
 unknown fields, and malformed sections fail configuration loading, including errors in templates
@@ -366,15 +374,11 @@ before inheritance fanout is charged. Templates are load-time configuration only
 resolution, models use the same strict validation and immutable runtime representation as fully
 written-out aliases.
 
-An inspection timeout during conversation preparation follows `fail_on_timeout`: when enabled,
-it raises `QuarryTimeoutError`; otherwise the result is incomplete with a timeout failure.
-Ordinary preparation errors retain their existing classification.
-
-Prepared policies bind registered transforms to their complete reviewed definition. This layer
-uses compiler 27 and compiled-policy format 10. Policies from earlier compiler versions or formats
-must be recompiled from their saved rule source. Format 10 retains source-declared resource
-requirements even when compilation folds away an expression. Reload still checks model
-fingerprints, operation capabilities and transform definitions before any provider dispatch.
+Prepared policies bind registered transforms to their complete reviewed definition. Quarry uses
+`compiler-24` and compiled-policy format 11. Recompile earlier artifacts from their rule source.
+Format 11 retains source-declared resources even when constant folding removes their expressions.
+The compiler retains occurrence-specific message selection and binds decoded tool arguments to
+the rule that reads them.
 
 Adapter diagnostics omit host exception messages and arbitrary exception details. Known retry
 and refusal codes are retained so model accounting and recovery still apply.
