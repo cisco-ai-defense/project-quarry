@@ -153,6 +153,7 @@ class ScanResult:
             "batch_size",
             "logical_reads",
             "local_match_work",
+            "window_observations",
         }
         missing = field_names - set(state) - optional
         if missing:
@@ -168,6 +169,8 @@ class ScanResult:
             object.__setattr__(self, "batch_size", None)
         if "logical_reads" not in state:
             object.__setattr__(self, "logical_reads", None)
+        if "window_observations" not in state:
+            object.__setattr__(self, "window_observations", None)
         if "local_match_work" not in state:
             object.__setattr__(self, "local_match_work", None)
 
