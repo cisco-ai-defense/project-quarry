@@ -38,7 +38,6 @@ from quarry.input_registry import InputRegistry
 from quarry.inputs import InputAdapter, adapter_fingerprints
 from quarry.integrations.model_usage import model_call_budget
 from quarry.integrations.read_results import collect_read_reports, transfer_result_scope
-from quarry.integrations.resources import requirements_from_artifact
 from quarry.language.runtime import surface_names
 from quarry.safety.limits import SafetyLimits, json_size
 from quarry.safety.local_work_reporting import aggregate_local_match_work
@@ -769,27 +768,9 @@ def compile_policy(
         llm_rate_limiter=llm_rate_limiter,
         input_adapters=input_adapters,
         _allow_parameters=True,
+        _entry_rule=entry_rule,
         **pattern_options,
     )
-    if entry_rule is not None:
-        if entry_rule not in scanner.compiled_rules:
-            raise ValueError("entry_rule does not name a compiled rule")
-        if len(scanner.compiled_rules) > 1:
-            artifact = scanner.compiled_rules[entry_rule]
-            # Bind only the executable entry and its embedded child checks. Reuse the
-            # prepared backend/limiter, while deriving resource identity from this entry
-            # rather than the entire source module. The guarded loader uses this same
-            # single-entry construction and enforces its named work configuration.
-            scanner = DSLScanner._from_compiled_policy(
-                config,
-                rule=scanner.loaded_rules[entry_rule],
-                artifact=artifact,
-                resource_requirements=requirements_from_artifact(artifact),
-                model_inference_backend=scanner.resource_manager.model_inference_backend,
-                llm_rate_limiter=scanner.resource_manager.llm_rate_limiter,
-                input_adapters=input_adapters,
-                **pattern_options,
-            )
     return CompiledPolicy._from_scanner(
         scanner,
         source,
