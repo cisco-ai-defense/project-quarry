@@ -167,7 +167,7 @@ result.raise_for_status()
 
 Authenticate stored compiled bytes before passing them to the loader. The loader checks the wire version, compiler version, rule requirement, and runtime resource identity; it does not prove arbitrary bytes came from your build. Recompile source after an incompatible version change. Policies with bound text parameters also require the host to manage their evidence key and follow the loader's key requirements.
 
-The loader accepts compiler-13, format-9 policies. It preserves the serialized bytes and policy identity of compatible chat-only artifacts that omit flow preflight metadata. Policies that read declared inputs or order input items require that metadata. Recompile policies saved with an earlier compiler, including compiler 12, from their rule source.
+The loader accepts compiler-22, format-10 policies. The format preserves source-declared resources even when constant folding removes the corresponding expression. The loader preserves the serialized bytes and policy identity of compatible chat-only artifacts that omit flow preflight metadata. Policies that read declared inputs or order input items require that metadata. Recompile earlier policies from their rule source.
 
 See [parameters](parameters.md) for binding and digest behavior. Public result, exception, conversation, and message types are exported from `quarry`; configuration classes live in `quarry.config`.
 

@@ -566,6 +566,16 @@ class DSLScanner:
             name: label_called_rule_artifact(artifact, rules[name])
             for name, artifact in compiled_rules.items()
         }
+        if self._allow_parameters and len(compiled_rules) == 1:
+            name, artifact = next(iter(compiled_rules.items()))
+            compiled_rules[name] = replace(
+                artifact,
+                declared_resources={
+                    key: frozenset(values)
+                    for key, values in resource_requirements.items()
+                    if values
+                },
+            )
         if entry_rule is not None:
             # Folding can remove authored references before the prepared artifact
             # is validated or serialized. Bind the executable entry's requirements.

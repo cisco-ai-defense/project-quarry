@@ -44,8 +44,15 @@ chain. For example, `pi(note) and (memory.notes[0] as note)` passes the selected
 `pi`. When an alias shadows a name already in scope, earlier clauses and alias
 initializers retain that name's original meaning: `len(messages) > 1 and
 (user_messages as messages) and len(messages) == 1` still tests the complete
-conversation first. Comprehension variables and called-rule bodies retain their own
-bindings. Forward references do not escape an `or` branch.
+conversation first. A parenthesized `and` on the right has its own alias scope. Its
+initializer can read an outer alias of the same name, and its new binding stays
+within that group. Comprehension variables and called-rule bodies retain their own
+bindings. Forward references stay within their conjunction and do not cross an `or` branch.
+
+Quarry validates every clause during compilation, including clauses after `false`.
+Runtime short-circuiting still skips calls and inputs that cannot affect a verdict.
+Each use of an inlined alias counts toward the compile-work budget and the
+100,000-condition-node alias expansion limit.
 Recompile saved policies from their rule source after this compiler-version change.
 
 ```text

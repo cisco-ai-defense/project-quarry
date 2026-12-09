@@ -53,7 +53,6 @@ from quarry.types.dsl import (
     StringPosition,
     StringSetQuantifier,
     UnaryOp,
-    walk_condition_nodes,
 )
 from quarry.types.dsl.operators.flow import FlowOp
 from quarry.types.dsl.traversal import condition_child_fields, iter_condition_children
@@ -63,6 +62,7 @@ from quarry.types.dsl.traversal import condition_child_fields, iter_condition_ch
 # it: an expansion step copies and walks the whole body outside the budgeted walkers. Eight
 # groups load in under 3 seconds; ten spend 15 seconds before the budget would reject them.
 _MAX_HOISTED_PARTS = 8
+_MAX_ALIAS_EXPANSION_NODES = 100_000
 _NESTED_CHUNKS = (
     "chunked scoring is a whole-conversation question and cannot be nested inside another "
     "comprehension; write it as its own top-level term"
@@ -71,6 +71,47 @@ _FLOW_FUNCTIONS = ("called_tool", "called_tools", "user_said", "assistant_said")
 ORDERS_INPUT_ITEMS = "orders input items"
 # Reserved binder for a public rule's check over a messages value.
 COMPOSED_CHECK = "\x00composed"
+
+
+def _check_alias_expansion(parts) -> None:
+    """Count executable occurrences without walking shared DAG branches exponentially."""
+
+    sizes: dict[int, int] = {}
+    active: set[int] = set()
+    total = 0
+    for root in parts:
+        pending = [(root, False)]
+        while pending:
+            node, expanded = pending.pop()
+            key = id(node)
+            if key in sizes:
+                continue
+            if not expanded:
+                if key in active:
+                    raise UnsupportedConstruct("alias expansion contains cyclic syntax")
+                active.add(key)
+                pending.append((node, True))
+                children = tuple(iter_condition_children(node))
+                if len(children) > _MAX_ALIAS_EXPANSION_NODES:
+                    raise UnsupportedConstruct("alias expansion has too many condition nodes")
+                pending.extend((child, False) for child in reversed(children))
+                continue
+            size = 1 + sum(sizes[id(child)] for child in iter_condition_children(node))
+            if size > _MAX_ALIAS_EXPANSION_NODES:
+                raise UnsupportedConstruct(
+                    f"alias expansion exceeds {_MAX_ALIAS_EXPANSION_NODES:,} condition-node "
+                    "occurrences; split the rule"
+                )
+            sizes[key] = size
+            active.remove(key)
+        total += sizes[id(root)]
+        if total > _MAX_ALIAS_EXPANSION_NODES:
+            raise UnsupportedConstruct(
+                f"alias expansion exceeds {_MAX_ALIAS_EXPANSION_NODES:,} condition-node "
+                "occurrences; split the rule"
+            )
+    # Substitution and duplicate checks visit occurrences, even when they share a node.
+    charge(total)
 
 
 def _without_check_bodies(node):
@@ -191,7 +232,8 @@ class Desugarer:
             and node.operator in ("and", "or")
         ):
             if node.operator == "and":
-                return C.conj(self.cond(part, scope) for part in self._unaliased(node, scope))
+                parts = self._unaliased(node, scope)
+                return C.conj([self.cond(part, scope) for part in parts])
             left, right = self.cond(node.left, scope), self.cond(node.right, scope)
             return C.disj([left, right])
         if isinstance(node, UnaryOp) and node.operator == "not":
@@ -247,13 +289,15 @@ class Desugarer:
         """Inline aliases without changing earlier reads of names already in scope."""
 
         parts: list = []
-        pending = [node]
-        while pending:
-            current = pending.pop()
-            if isinstance(current, BinaryOp) and current.operator == "and":
-                pending.extend((current.right, current.left))
-            else:
-                parts.append(current)
+        # The parser folds an unparenthesized conjunction left. Keep a nested
+        # right-hand conjunction intact so its aliases have their own scope.
+        while isinstance(node, BinaryOp) and node.operator == "and":
+            parts.append(node.right)
+            node = node.left
+        parts.append(node)
+        parts.reverse()
+        if any(self._t.scalar_alias(part) is not None for part in parts):
+            _check_alias_expansion(parts)
         # Expand from the right so a later declaration cannot capture names in
         # an earlier alias's value when that value is inserted at a later use.
         index = len(parts) - 1
@@ -264,11 +308,7 @@ class Desugarer:
                 continue
             var, expr = alias
             del parts[index]
-            if any(
-                isinstance(child, Assignment) and child.variable == var
-                for part in parts
-                for child in walk_condition_nodes(_without_check_bodies(part))
-            ):
+            if any(isinstance(part, Assignment) and part.variable == var for part in parts):
                 raise UnsupportedConstruct(
                     f"`as {var}` names two values in one `and`; give each its own name"
                 )
@@ -285,6 +325,7 @@ class Desugarer:
             parts[first:] = [
                 self._t.substitute_identifier(part, var, expr) for part in parts[first:]
             ]
+            _check_alias_expansion(parts)
             index -= 1
         return parts
 

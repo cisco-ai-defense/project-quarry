@@ -56,9 +56,9 @@ if TYPE_CHECKING:
 # part/content transforms and attributes guarded field faults only to actual readers.
 # Compiler-20 records cross-section until clock
 # requirements so declaration order cannot substitute for an explicit timeline.
-# Compiler-21 integrates located input text and pattern spans with
-# explicit cross-section clocks, lazy guards and bounded model span ownership.
-COMPILER_VERSION = "compiler-21"
+# Compiler-22 preserves nested alias scope and source-declared resource admission
+# in saved policies after their executable conditions are constant-folded.
+COMPILER_VERSION = "compiler-22"
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,6 +234,7 @@ class CompiledRuleArtifact:
     closed_conditions: dict[str, ClosedPlan] = field(default_factory=dict)
     # A public rule call compiles its condition as a nested rule over selected messages.
     split_checks: dict[str, CompiledRuleArtifact] = field(default_factory=dict)
+    declared_resources: dict[str, frozenset] = field(default_factory=dict)
     # A universal/absence claim must be explained over the original complete input.
     full_trace_proof: bool = False
     decision_tree: DecisionTree | None = None
