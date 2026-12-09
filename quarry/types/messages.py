@@ -662,7 +662,6 @@ class Message(OpenAIObject):
             start,
             end,
             require_mappable=True,
-            check_deadline=_raise_if_combine_expired,
         )
 
     def _with_transformed_content(
@@ -836,6 +835,7 @@ class ToolCall(OpenAIObject):
         return True
 
     _message_index: int = PrivateAttr(default=-1)
+    _call_index: int = PrivateAttr(default=-1)
     _max_nesting_depth: int = PrivateAttr(default=100)
     _response: ToolMessage | None = PrivateAttr(default=None)
 
@@ -1253,6 +1253,14 @@ class Tool(OpenAIObject):
         """Return a defensive tool-schema projection."""
 
         return _project_json(self.function.source_parameters)
+
+
+def _raise_if_combine_expired() -> None:
+    """Check the task-local deadline without introducing a foundational import cycle."""
+
+    from quarry.safety.timer import raise_if_evaluation_expired
+
+    raise_if_evaluation_expired()
 
 
 def tools_fault(tools: Sequence[Tool]) -> str | None:
@@ -1868,8 +1876,8 @@ class Messages(Sequence[MessageType]):
         object.__setattr__(root, "_ordinal_set", frozenset(root._ordinals))
         object.__setattr__(root, "_max_nesting_depth", max_nesting_depth)
         object.__setattr__(root, "_tool_call_types", MappingProxyType(registry))
-        object.__setattr__(root, "_source_root", root)
         object.__setattr__(root, "_origins", (None,) * len(items))
+        object.__setattr__(root, "_source_root", root)
         cls._build_indices(root, max_nesting_depth)
         return root
 
@@ -1879,9 +1887,9 @@ class Messages(Sequence[MessageType]):
         items: tuple[MessageType, ...],
         tool_call_types: ToolCallTypeRegistry | None,
         max_nesting_depth: int,
-        *,
-        source_root: Messages | None,
         origins: tuple[Origin | None, ...] | None = None,
+        *,
+        source_root: Messages | None = None,
     ) -> Messages:
         """Build a root from EXISTING, already-validated ``Message`` objects, reusing them (and
         their cached ``ContentPart``s, ``ToolCall``s, and ``ToolMessage``s) BY IDENTITY.
@@ -1899,6 +1907,7 @@ class Messages(Sequence[MessageType]):
         object.__setattr__(root, "_ordinal_set", frozenset(root._ordinals))
         object.__setattr__(root, "_max_nesting_depth", max_nesting_depth)
         object.__setattr__(root, "_tool_call_types", MappingProxyType(registry))
+        object.__setattr__(root, "_origins", (None,) * len(items) if origins is None else origins)
         object.__setattr__(root, "_source_root", source_root)
         object.__setattr__(root, "_origins", (None,) * len(items) if origins is None else origins)
         if len(root._origins) != len(items):
@@ -3143,7 +3152,6 @@ class Messages(Sequence[MessageType]):
                     message._content_provenance(),
                     0,
                     len(message.content),
-                    check_deadline=_raise_if_combine_expired,
                 )
                 unmapped = unmapped or has_unmapped
                 for source in ranges:
@@ -3377,10 +3385,14 @@ class Messages(Sequence[MessageType]):
         if not span.within_one_message:
             raise ValueError("a model span must stay within one selected message")
         local_index = span.message_index
-        if local_index >= len(self._ordinals):
+        if local_index < len(self._ordinals):
+            ordinal = self._ordinals[local_index]
+        elif self._contains_root_ordinal(local_index):
+            # Retain adapters that report a selected root ordinal.
+            ordinal = local_index
+        else:
             raise ValueError("span message index is outside the model input")
-        ordinal = self._ordinals[local_index]
-        selected = self[local_index]
+        selected = self[local_index] if local_index < len(self) else self._message_at(ordinal)
         if span.end > len(selected.content):
             raise ValueError("span is outside message content")
         if span.end <= span.start and selected.content:
@@ -3393,7 +3405,6 @@ class Messages(Sequence[MessageType]):
                 selected._content_provenance(),
                 span.start,
                 span.end,
-                check_deadline=_raise_if_combine_expired,
             )
         synthetic = _synthetic_key(selected) is not None
         source_parts, context_known = source_part_mapping_for(
@@ -3962,8 +3973,8 @@ class Messages(Sequence[MessageType]):
             (*self._root._items, *additions),
             self._root._tool_call_types,
             self._root._max_nesting_depth,
+            (*self._root._origins, *((None,) * len(additions))),
             source_root=self._root._source_root,
-            origins=(*self._root._origins, *((None,) * len(additions))),
         )
         result = root._view_ordinals(
             (*self._ordinals, *(message.message_index for message in additions))

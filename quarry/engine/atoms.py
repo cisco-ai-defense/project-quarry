@@ -219,9 +219,9 @@ _NONE_VALUE_KINDS = frozenset(
         "slice",
         "span_count",
         "span_covered",
-        "tools",
         "union",
         "view_spans",
+        "tools",
         "+",
         "-",
         "*",
@@ -285,12 +285,21 @@ def validate_model_expression(expression: ModelExpression) -> None:
             "message_map",
             "message_select",
             "parameter",
-            "split_any",
             "span_all",
             "span_any",
             "span_filter",
+            "split_any",
         } and (not isinstance(node.value, str) or not node.value.isidentifier()):
             raise ValueError(f"invalid {node.kind} name {node.value!r}")
+        if node.kind in {"input_message", "input_state"} and (
+            not isinstance(node.value, str)
+            or not all(part.isidentifier() for part in node.value.split("."))
+        ):
+            raise ValueError("model input surface name must have identifier segments")
+        if node.kind in {"span_text", "string_spans"} and (
+            not isinstance(node.value, str) or not node.value
+        ):
+            raise ValueError("model span expression requires a text selector")
         if node.kind == "text_ref" and (not isinstance(node.value, str) or not node.value):
             raise ValueError("model text reference name must be a non-empty string")
         if node.kind == "join" and not isinstance(node.value, str):
