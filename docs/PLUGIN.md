@@ -850,8 +850,8 @@ an invocation that times out or fails still counts. A completed cache hit and a 
 waits for another scan's shared request count zero, preventing the same provider attempt from
 being counted twice. Cancellation after an adapter starts preserves its count; cancellation while
 waiting for a rate-limiter ticket does not count because no adapter was invoked. Records are
-sorted by public model alias and generic operation (`score`,
-`classify`, `complete`, or `input_tokens`). `models_called` is the sorted list of aliases retained
+sorted by public model alias and generic operation (`score`, `classify`, `complete`,
+`input_tokens`, or `transform`). `models_called` is the sorted list of aliases retained
 in those records. Quarry does not expose provider response payloads, provider model names, prompts,
 model content, endpoints, credentials, trace data, pricing, or unnormalized token metadata.
 
