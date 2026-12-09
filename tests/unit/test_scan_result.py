@@ -145,8 +145,9 @@ def test_legacy_pickle_without_telemetry_receives_independent_defaults() -> None
     ids=["before-read-reports", "before-window-reports", "before-both-reports"],
 )
 @pytest.mark.parametrize("before_telemetry", [False, True])
+@pytest.mark.parametrize("batch_size", [None, 2], ids=["before-batch-size", "two-item-batch"])
 def test_older_pickles_restore_optional_reports_without_losing_results(
-    missing_observations, before_telemetry
+    missing_observations, before_telemetry, batch_size
 ) -> None:
     usage = {
         "calls": 2,
@@ -161,8 +162,11 @@ def test_older_pickles_restore_optional_reports_without_losing_results(
             logical_reads={"synthetic_read": 1},
             window_observations={"synthetic_window": 2},
             local_match_work={"synthetic_work": 3},
+            batch_size=batch_size,
         ).__dict__
     )
+    if batch_size is None:
+        state.pop("batch_size")
     for name in missing_observations:
         state.pop(name)
     if before_telemetry:
@@ -186,6 +190,7 @@ def test_older_pickles_restore_optional_reports_without_losing_results(
             None if "window_observations" in missing_observations else {"synthetic_window": 2}
         )
         assert restored.local_match_work == (None if before_telemetry else {"synthetic_work": 3})
+        assert restored.batch_size == batch_size
     first.model_usage["records"].append({"model": "other", "operation": "score", "calls": 1})
     assert second.model_usage == expected_usage
 
