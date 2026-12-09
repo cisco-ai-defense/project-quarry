@@ -127,6 +127,7 @@ class ScanResult:
     # Optional scalar snapshot. Its collection/measurement state does not alter verdicts.
     logical_reads: dict[str, Any] | None = field(default=None, kw_only=True)
     window_observations: dict[str, Any] | None = field(default=None, kw_only=True)
+    local_match_work: dict[str, Any] | None = field(default=None, kw_only=True)
 
     @staticmethod
     def _validate_batch_size(value: object) -> None:
@@ -146,17 +147,15 @@ class ScanResult:
         unknown = set(state) - field_names
         if unknown:
             raise ValueError("ScanResult pickle state contains unknown fields")
-        missing = (
-            field_names
-            - set(state)
-            - {
-                "model_usage",
-                "rule_timings",
-                "batch_size",
-                "logical_reads",
-                "window_observations",
-            }
-        )
+        optional = {
+            "model_usage",
+            "rule_timings",
+            "batch_size",
+            "logical_reads",
+            "local_match_work",
+            "window_observations",
+        }
+        missing = field_names - set(state) - optional
         if missing:
             raise ValueError("ScanResult pickle state is missing required fields")
         self._validate_batch_size(state.get("batch_size"))
@@ -172,6 +171,8 @@ class ScanResult:
             object.__setattr__(self, "logical_reads", None)
         if "window_observations" not in state:
             object.__setattr__(self, "window_observations", None)
+        if "local_match_work" not in state:
+            object.__setattr__(self, "local_match_work", None)
 
     @property
     def failures(self) -> tuple[ScanFailure, ...]:
