@@ -1865,8 +1865,8 @@ async def _pattern_spans(
     ]
     matches = _match_text_spans(texts, patterns, regex_backend, context, extraction_tails)
     if ordered and not _span_texts_are_ordered(texts):
-        # A transformed or reordered source can map matches backwards. It must be sorted
-        # before an ordered consumer can decide which span to return first.
+        # Transformed text and decoded fields can map backwards in the original input.
+        # Sort their spans in the same coordinates used to decide containment.
         found = []
         async for span in matches:
             _check_span_limit(context, len(found) + 1, f"{expression.value}.spans() spans")
@@ -2092,6 +2092,7 @@ def _containment_ends(span: Span) -> tuple[_SpanPoint, _SpanPoint]:
     call = span._source
     position = span.position
     if isinstance(call, ToolCall) and position == span.end_position:
+        # Translate coordinates without discarding the current input-owner boundary.
         key = source_key(span.source)
         if span.source is not None:
             key += f"\x00owner:{id(span._source)}"
