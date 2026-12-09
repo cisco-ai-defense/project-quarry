@@ -20,6 +20,7 @@ import asyncio
 import gc
 import weakref
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -33,6 +34,7 @@ from quarry.integrations.adapter_transforms import KeptTransform
 from quarry.integrations.model_usage import model_call_budget
 from quarry.integrations.shared_transforms import SharedTransformRecord, shared_record
 from quarry.plugin.service import QuarryPlugin
+from quarry.safety import timer
 from quarry.safety.limits import SafetyLimits
 from quarry.types.adapter_transforms import TransformCacheIdentity, TransformResult, TransformRun
 from quarry.types.exceptions import ConfigurationError, LLMError, ModelError
@@ -747,3 +749,48 @@ async def test_repeated_batch_cancellation_waits_for_every_override_cleanup(cach
         await task
     assert sorted(exited) == ["one", "two"]
     assert not adapter.calls and not cache.store
+
+
+async def test_waiter_retries_after_starter_deadline_expires_in_reply_validation(
+    cache, monkeypatch
+):
+    from quarry.integrations import adapter_transforms
+
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class Blocked(Adapter):
+        async def transform(self, config, part, *, timeout=None):
+            self.calls.append(part)
+            started.set()
+            await release.wait()
+            return "DONE"
+
+    left, starter = backend(Blocked())
+    right, waiter = backend()
+    now = 100.0
+    monkeypatch.setattr(timer, "time", SimpleNamespace(monotonic=lambda: now))
+    check_unicode = adapter_transforms._unicode
+
+    def expire_during_reply(text, *args):
+        nonlocal now
+        if text == "DONE":
+            now = 102.0
+        check_unicode(text, *args)
+
+    monkeypatch.setattr(adapter_transforms, "_unicode", expire_during_reply)
+
+    async def run(target, allowance):
+        with scan_scope(), timer.scan_deadline(allowance):
+            return await target.transform_unit("clean", text("same"))
+
+    async with asyncio.timeout(2):
+        first = asyncio.create_task(run(left, 1))
+        await started.wait()
+        second = asyncio.create_task(run(right, 10))
+        while next(iter(cache.store.values())).waiters != 2:
+            await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(timer.QuarryTimeoutError):
+            await first
+        assert (await second).text == "SAME"
+    assert len(starter.calls) == len(waiter.calls) == 1
