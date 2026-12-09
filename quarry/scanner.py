@@ -96,21 +96,11 @@ from quarry.integrations.model_head_plan import (
 )
 from quarry.integrations.model_usage import model_call_budget
 from quarry.integrations.rate_limiter import LLMRateLimiter
-from quarry.integrations.read_operations import model_field_input
-from quarry.integrations.read_results import (
-    collect_read_reports,
-    record_result_scope,
-    record_scan_scope,
-    transfer_result_scope,
+from quarry.integrations.resources import (
+    ResourceManager,
+    ResourcePreparationError,
+    requirements_from_artifact,
 )
-from quarry.integrations.read_usage import (
-    grounding_read_observer,
-    new_read_scope,
-    read_usage_scope,
-    resume_read_usage,
-    retain_read_usage,
-)
-from quarry.integrations.resources import ResourceManager, ResourcePreparationError
 from quarry.language.runtime import (
     rejected_call_guidance,
     suggest_function_names,
@@ -164,6 +154,21 @@ from quarry.types.origins import SourceText
 from quarry.types.parameters import ParameterValue
 from quarry.types.rules import DSLRule, ExplainLevel, ScanResult
 from quarry.types.text_resources import TextRef
+
+from .integrations.read_operations import model_field_input
+from .integrations.read_results import (
+    collect_read_reports,
+    record_result_scope,
+    record_scan_scope,
+    transfer_result_scope,
+)
+from .integrations.read_usage import (
+    grounding_read_observer,
+    new_read_scope,
+    read_usage_scope,
+    resume_read_usage,
+    retain_read_usage,
+)
 
 logger = get_app_logger()
 
@@ -433,6 +438,7 @@ class DSLScanner:
         llm_rate_limiter: LLMRateLimiter | None = None,
         _allow_parameters: bool = False,
         input_adapters: Mapping[str, InputAdapter] | None = None,
+        _entry_rule: str | None = None,
     ):
         """
         Initialize scanner with config.
@@ -475,7 +481,7 @@ class DSLScanner:
         # build the ENTIRE generation (parse → validate → link → resource-prepare →
         # DFA-compile) before publishing any of it. A failure anywhere raises with the scanner
         # holding no partial state — a half-loaded ruleset can never be scanned against.
-        self._publish_generation(self._build_initial_generation())
+        self._publish_generation(self._build_initial_generation(entry_rule=_entry_rule))
 
     def _initialize_execution(
         self,
@@ -569,7 +575,7 @@ class DSLScanner:
         )
         return scanner
 
-    def _build_initial_generation(self) -> _InitialGeneration:
+    def _build_initial_generation(self, *, entry_rule: str | None = None) -> _InitialGeneration:
         """Build and prepare a complete rule generation before publishing it ."""
         rule_files = self._discover_rule_files() if self.config.quarry_rules_paths else []
         parsed_rules = [
@@ -628,6 +634,12 @@ class DSLScanner:
             active_sources[rule.name] = source
 
         rules = link_public_rule_calls(rules, active_sources)
+        if entry_rule is not None:
+            if entry_rule not in rules:
+                raise ValueError(f"No compiled entry rule named {entry_rule!r}")
+            # Linking embeds the selected rule’s helpers in its condition.
+            rules = {entry_rule: rules[entry_rule]}
+            active_sources = {entry_rule: active_sources[entry_rule]}
         for rule in rules.values():
             source = active_sources[rule.name]
             self._validate_rule(rule, source)
@@ -645,20 +657,27 @@ class DSLScanner:
         self._link_candidate_functions(rules, active_sources)
         resource_requirements = self._prepare_candidate_resources(rules, resource_manager)
         compiled_rules = self._compile_candidate_rules(rules)
-        for name, artifact in tuple(compiled_rules.items()):
-            declared = ResourceManager(self.config).analyze_rules({name: rules[name]})
-            compiled_rules[name] = replace(
-                artifact,
-                declared_resources={
-                    key: frozenset(values)
-                    for key, values in declared.items()
-                    if values or key != "model_trim_limits"
-                },
-            )
         compiled_rules = {
             name: label_called_rule_artifact(artifact, rules[name])
             for name, artifact in compiled_rules.items()
         }
+        analyzer = ResourceManager(self.config)
+        for name, artifact in compiled_rules.items():
+            declared = (
+                resource_requirements
+                if len(compiled_rules) == 1
+                else analyzer.analyze_rules({name: rules[name]})
+            )
+            compiled_rules[name] = replace(
+                artifact,
+                declared_resources={
+                    key: frozenset(values) for key, values in declared.items() if values
+                },
+            )
+        if entry_rule is not None:
+            # Folding can remove authored references before the prepared artifact
+            # is validated or serialized. Bind the executable entry's requirements.
+            resource_requirements = requirements_from_artifact(compiled_rules[entry_rule])
 
         return _InitialGeneration(
             rules=rules,
@@ -1727,7 +1746,7 @@ class DSLScanner:
         decision_paths: bool = False,
         explore: bool = False,
         explore_selector: Callable[[dict[str, Any]], bool] | None = None,
-        deferred_evidence: list | None = None,
+        deferred_evidence: list[_DeferredEvidence] | None = None,
     ) -> ScanResult:
         """Execute parameters already validated by ``CompiledPolicy``."""
 
@@ -1757,7 +1776,7 @@ class DSLScanner:
         decision_paths: bool = False,
         explore: bool = False,
         explore_selector: Callable[[dict[str, Any]], bool] | None = None,
-        deferred_evidence: list | None = None,
+        deferred_evidence: list[_DeferredEvidence] | None = None,
     ) -> ScanResult:
         """Close rule value ownership on success, failures and cancellation."""
         read_scope = new_read_scope()
@@ -1869,6 +1888,7 @@ class DSLScanner:
         bound_parameters = parameters or {}
         total_size_preflight = None
         legacy_chat = not self.input_registry.declarations and not self.input_adapters
+        total_size_preflight = None
         if legacy_chat:
             try:
                 raw_messages, raw_tools = validate_conversation_top_level(data)
@@ -1881,6 +1901,8 @@ class DSLScanner:
                     parse_arguments=False,
                     max_nesting_depth=self.limits.max_nesting_depth,
                 )
+            except QuarryTimeoutError as exc:
+                return preparation_timeout_result(exc)
             except ConversationValidationError as exc:
                 message = str(exc)
                 return ScanResult(
@@ -2011,13 +2033,12 @@ class DSLScanner:
                 chat.pop("tools", None)
             chat.setdefault("messages", [])
             try:
-                if (
-                    not legacy_chat
-                    and self.limits.enforce_limits
-                    and (json_size(chat, self.limits.max_total_size) > self.limits.max_total_size)
-                ):
-                    raise ConversationValidationError("Conversation exceeds max_total_size")
                 if not legacy_chat:
+                    raw_messages, raw_tools = validate_conversation_top_level(chat)
+                    if self.limits.enforce_limits:
+                        total_size_preflight = preflight_conversation_total_size(
+                            raw_messages, raw_tools, self.limits.max_total_size
+                        )
                     validate_conversation(
                         chat,
                         parse_arguments=False,
@@ -2037,6 +2058,7 @@ class DSLScanner:
                     raise
                 part_faults.update(dict.fromkeys(chat_surfaces, exc))
                 chat = {"messages": []}
+                total_size_preflight = None
         except QuarryTimeoutError as exc:
             return preparation_timeout_result(exc)
         except ConversationValidationError as exc:
@@ -2083,8 +2105,8 @@ class DSLScanner:
                 evaluation_errors={"conversation_preparation": diagnostic},
             )
 
-        # Structural and resource guards run before materialization. Semantic argument
-        # decoding remains lazy and faults only the rule that actually reads arguments.
+        # Argument JSON is decoded by a rule that reads named arguments. Raw wire types
+        # and request-size limits have already been checked above.
 
         try:
             wanted = {section: value for section, value in raw_sections.items() if section in read}
@@ -2584,21 +2606,24 @@ class DSLScanner:
                     partial = replace(
                         result,
                         scan_time=add_durations(
-                            result.scan_time, elapsed_seconds(evidence_started)
+                            result.scan_time,
+                            elapsed_seconds(evidence_started),
                         ),
                         model_usage=model_usage.snapshot(),
                     )
                     transfer_result_scope(result, partial)
                     error.with_scan_result(partial)
                     raise
-                finished = replace(
+                return replace(
                     result,
-                    scan_time=add_durations(result.scan_time, elapsed_seconds(evidence_started)),
+                    scan_time=add_durations(
+                        result.scan_time,
+                        elapsed_seconds(evidence_started),
+                    ),
                     decision_paths=decision_path_records(),
                     model_usage=model_usage.snapshot(),
                     **evidence(),
                 )
-                return finished
 
             result = scan_result(elapsed_seconds(start_time), include_evidence=False)
             value_lifetimes.callback(retain_scan().close)

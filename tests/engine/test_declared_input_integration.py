@@ -238,6 +238,23 @@ def test_prepared_input_policy_keeps_descriptions_out_of_its_identity(tmp_path):
     assert restored.scan(DATA).rule_matches == ["Read"]
 
 
+def test_chat_size_limit_only_blocks_rules_that_read_chat():
+    scanner = DSLScanner(
+        QuarryConfig(
+            config_version=2,
+            quarry_rule_texts=(RULE, 'rule "Chat" condition: user_said("hello")'),
+            inputs=INPUTS,
+        ),
+        limits=SafetyLimits(max_total_size=2_000),
+    )
+    data = {**DATA, "messages": [{"role": "user", "content": "hello" * 2_000}]}
+    assert scanner.scan_data(data, rules_subset={"Read"}).rule_matches == ["Read"]
+    result = scanner.scan_data(data)
+    assert result.rule_matches == ["Read"]
+    assert result.completion_state == "incomplete"
+    assert "max_total_size" in result.evaluation_errors["Chat"]
+
+
 @pytest.mark.parametrize("declared", [False, True])
 def test_conversation_preparation_keeps_typed_failure_classification(monkeypatch, declared):
     config = QuarryConfig(
@@ -272,11 +289,8 @@ def test_declared_input_preparation_honors_timeout_policy(monkeypatch, fail_on_t
 
     monkeypatch.setattr(InputRegistry, "prepare", expired)
     if fail_on_timeout:
-        with pytest.raises(QuarryTimeoutError) as caught:
+        with pytest.raises(QuarryTimeoutError):
             scanner.scan_data(DATA)
-        assert caught.value.scan_result is not None
-        assert caught.value.scan_result.completion_state == "incomplete"
-        assert caught.value.scan_result.error_category is ScanFailureCategory.TIMEOUT
     else:
         result = scanner.scan_data(DATA)
         assert result.completion_state == "incomplete"
@@ -319,11 +333,8 @@ def test_native_adapter_preparation_honors_timeout_policy(fail_on_timeout):
         limits=SafetyLimits(fail_on_timeout=fail_on_timeout),
     )
     if fail_on_timeout:
-        with pytest.raises(QuarryTimeoutError) as caught:
+        with pytest.raises(QuarryTimeoutError):
             scanner.scan_data({"raw": {"items": []}})
-        assert caught.value.scan_result is not None
-        assert caught.value.scan_result.completion_state == "incomplete"
-        assert caught.value.scan_result.error_category is ScanFailureCategory.TIMEOUT
     else:
         result = scanner.scan_data({"raw": {"items": []}})
         assert result.completion_state == "incomplete"

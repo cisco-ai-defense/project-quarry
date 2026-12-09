@@ -497,6 +497,7 @@ async def test_only_the_scan_that_starts_a_shared_call_counts_it(tmp_path, monke
         "conversation": _users("shared telemetry sample"),
         "explain": False,
     }
+    host = asyncio.get_running_loop()
     joined = asyncio.Event()
     waits = 0
     original_wait = result_cache._wait
@@ -505,7 +506,7 @@ async def test_only_the_scan_that_starts_a_shared_call_counts_it(tmp_path, monke
         nonlocal waits
         waits += 1
         if waits == 2:
-            joined.set()
+            host.call_soon_threadsafe(joined.set)
         return await original_wait(pending)
 
     monkeypatch.setattr(result_cache, "_wait", observed_wait)
@@ -549,7 +550,7 @@ async def test_timed_out_scan_marks_its_late_shared_retry_as_partial(tmp_path, m
         "conversation": _users("synthetic retry sample"),
         "explain": False,
     }
-    host_loop = asyncio.get_running_loop()
+    host = asyncio.get_running_loop()
     owner_timed_out: Future[None] = Future()
     joined = asyncio.Event()
     original_wait = result_cache._wait
@@ -561,7 +562,7 @@ async def test_timed_out_scan_marks_its_late_shared_retry_as_partial(tmp_path, m
         if waits == 1:
             await asyncio.wrap_future(owner_timed_out)
             raise QuarryTimeoutError("Synthetic owner deadline")
-        host_loop.call_soon_threadsafe(joined.set)
+        host.call_soon_threadsafe(joined.set)
         return await original_wait(pending)
 
     monkeypatch.setattr(result_cache, "_wait", wait)
@@ -1635,9 +1636,7 @@ async def test_a_server_keeps_no_text_completion_llm_complete_refused(tmp_path, 
     assert adapter.calls == 2
 
 
-def test_the_model_cache_is_configured_by_its_own_block_with_telemetry(
-    tmp_path, monkeypatch
-) -> None:
+def test_model_cache_config_applies_default_and_custom_bounds(tmp_path, monkeypatch) -> None:
     """``model_cache`` defaults bound result age, count and retained bytes, and reject
     fields or values it does not support."""
 
@@ -1646,14 +1645,17 @@ def test_the_model_cache_is_configured_by_its_own_block_with_telemetry(
             {"config_version": 2, **settings}, tmp_path, require_rules=False
         )
 
-    assert (
-        config().model_cache.ttl_seconds,
-        config().model_cache.max_entries,
-        config().model_cache.max_bytes,
-    ) == (
+    defaults = config().model_cache
+    assert (defaults.ttl_seconds, defaults.max_entries, defaults.max_bytes) == (
         43_200.0,
         100_000,
         268_435_456,
+    )
+    partial = config(model_cache={"ttl_seconds": 60}).model_cache
+    assert (partial.ttl_seconds, partial.max_entries, partial.max_bytes) == (
+        60,
+        defaults.max_entries,
+        defaults.max_bytes,
     )
     configured = config(
         model_cache={"ttl_seconds": 60, "max_entries": 10, "max_bytes": 4096}
@@ -2038,6 +2040,20 @@ async def test_cancelling_a_scan_cancels_the_pending_model_call(tmp_path, monkey
 
 
 # ── compile diagnostics ────────────────────────────────────────────────
+
+
+def test_plugin_propagates_an_author_facing_syntax_diagnostic():
+    report = QuarryPlugin().compile(rule_text=_rule("true false"))
+
+    assert (report["valid"], report["stage"]) == (False, "parse")
+    (diagnostic,) = report["diagnostics"]
+    assert diagnostic["stage"] == "parse"
+    assert "Unexpected token `false` at line 3, column" in diagnostic["message"]
+    assert "Expected one of:" in diagnostic["message"]
+    assert all(
+        parser_name not in diagnostic["message"] for parser_name in ("VAR_NAME", "$END", "__ANON")
+    )
+    assert diagnostic["details"]["line"] == 3
 
 
 @pytest.mark.parametrize(
@@ -2920,57 +2936,115 @@ def test_reference_requires_compilation_to_verify_a_configured_model(tmp_path):
     ]
 
 
-async def test_the_server_warns_at_startup_about_each_model_without_credentials(tmp_path):
-    """A host learns at startup, before any scan, which configured models cannot be called.
+async def test_plugin_checks_credentials_only_when_a_model_alias_is_used(tmp_path):
+    """Startup, reference, and local compile do not inspect unused model credentials."""
 
-    The server names each alias and its missing variable on stderr and still starts, so tools
-    that do not use the model keep working. It writes nothing to stdout, where the host
-    expects JSON-RPC, and it exits normally when its input ends.
-    """
-
-    pytest.importorskip("mcp")
     config = tmp_path / "plugin.yaml"
     config.write_text(
         json.dumps(
             {
                 "config_version": 2,
                 "models": {
-                    "judge": {"model": "openai/gpt-4o-mini"},
-                    "reviewer": {"model": "anthropic/claude-haiku-4-5"},
+                    alias: {
+                        "adapter": "system_one",
+                        "model": "synthetic-model",
+                        "score": {"message_builder": "system_one", "boundary_seed": 1},
+                    }
+                    for alias in ("judge", "reviewer")
                 },
             }
         ),
         encoding="utf-8",
     )
-    env = {
-        name: value
-        for name, value in os.environ.items()
-        if not name.startswith(("OPENAI_", "ANTHROPIC_"))
-    }
-    env.update(QUARRY_PLUGIN_CONFIG=str(config), LITELLM_LOCAL_MODEL_COST_MAP="True")
-    server = await asyncio.create_subprocess_exec(
+    probe = """
+import json
+import os
+
+from quarry.plugin.service import QuarryPlugin, load_runtime_config
+
+plugin = QuarryPlugin(load_runtime_config(os.environ["QUARRY_PLUGIN_CONFIG"]))
+print(json.dumps(plugin.reference(action="index", limit=1)))
+print(json.dumps(plugin.compile(rule_text='rule "Local"\\ncondition: true\\n')))
+print(
+    json.dumps(
+        plugin.compile(
+            rule_text=(
+                'rule "Model"\\ncondition: '
+                'model("judge").score(messages, "synthetic policy") > 0.5\\n'
+            )
+        )
+    )
+)
+"""
+    env = {name: value for name, value in os.environ.items() if name != "TYPESAFE_API_KEY"}
+    env["QUARRY_PLUGIN_CONFIG"] = str(config)
+    process = await asyncio.create_subprocess_exec(
         sys.executable,
-        "-m",
-        "quarry.plugin.server",
+        "-c",
+        probe,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=env,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(server.communicate(), 60)
+        stdout, stderr = await asyncio.wait_for(process.communicate(), 60)
     finally:
-        if server.returncode is None:
-            server.kill()
-            await server.wait()
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
 
-    assert server.returncode == 0
-    assert "Inference model 'judge' needs OPENAI_API_KEY in the environment" in stderr.decode()
-    assert (
-        "Inference model 'reviewer' needs ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN"
-        in stderr.decode()
+    assert process.returncode == 0
+    reference, local, model = (json.loads(line) for line in stdout.splitlines())
+    assert set(reference["model_aliases"]) == {"judge", "reviewer"}
+    assert local["valid"] is True
+    assert model["valid"] is False
+    assert model["diagnostics"] == [
+        {
+            "code": "ConfigurationError",
+            "severity": "error",
+            "stage": "configure",
+            "message": "Inference model 'judge' needs TYPESAFE_API_KEY in the environment",
+        }
+    ]
+    assert "reviewer" not in json.dumps(model)
+    assert len(json.dumps(model)) < 2_000
+    assert "Inference model" not in stderr.decode()
+
+
+def test_unused_model_backends_are_not_constructed(tmp_path, monkeypatch):
+    constructed = []
+
+    def backend(_config, *, models_to_load, **_kwargs):
+        constructed.append(set(models_to_load))
+        raise ConfigurationError("Synthetic missing model credentials")
+
+    monkeypatch.setattr("quarry.integrations.resources.ModelInferenceBackend", backend)
+    config = QuarryConfig.from_mapping(
+        {
+            "config_version": 2,
+            "models": {
+                alias: {
+                    "model": "synthetic-model",
+                    "score": {"message_builder": "constitution", "boundary_seed": 7},
+                }
+                for alias in ("judge", "unused")
+            },
+        },
+        tmp_path,
+        require_rules=False,
     )
-    assert stdout == b""
+    plugin = QuarryPlugin(config)
+    assert set(plugin.reference(action="index", limit=1)["model_aliases"]) == {"judge", "unused"}
+    assert plugin.compile(rule_text='rule "Local" condition: true')["valid"]
+    assert constructed == []
+    used = plugin.compile(
+        rule_text='rule "Model" condition: model("judge").score(messages, "criterion") > 0.5'
+    )
+    assert not used["valid"]
+    assert constructed == [{"judge"}]
+    assert used["diagnostics"][0]["message"] == "Synthetic missing model credentials"
+    assert "unused" not in json.dumps(used)
 
 
 # ── MCP transport, configuration, and packaging ────────────────────────
@@ -3148,7 +3222,8 @@ async def test_a_model_call_that_cannot_be_sent_fails_the_stdio_scan_at_once(tmp
                 },
             },
         )
-        scan = await asyncio.wait_for(response(2), 30)
+        # The first model rule may import its optional provider stack; startup and reference do not.
+        scan = await asyncio.wait_for(response(2), 60)
         stdin.close()
         after_exit = await asyncio.wait_for(stdout.read(), 30)
         await server.wait()
@@ -3404,23 +3479,48 @@ async def test_a_caller_changing_a_scan_result_does_not_change_the_next_scan():
     assert first["matched"] is second["matched"] is True
 
 
-def test_the_model_cache_is_configured_by_its_own_block(tmp_path) -> None:
-    """``model_cache`` defaults to results kept 12 hours after their last hit, and
-    refuses fields or values it does not support."""
+async def test_stdio_startup_does_not_inspect_unused_model_credentials(tmp_path):
+    """The stdio server starts and exits cleanly without inspecting unused credentials."""
 
-    def config(**settings) -> QuarryConfig:
-        return QuarryConfig.from_mapping(
-            {"config_version": 2, **settings}, tmp_path, require_rules=False
-        )
-
-    assert (config().model_cache.ttl_seconds, config().model_cache.max_entries) == (
-        43_200.0,
-        100_000,
+    pytest.importorskip("mcp")
+    config = tmp_path / "plugin.yaml"
+    config.write_text(
+        json.dumps(
+            {
+                "config_version": 2,
+                "models": {
+                    "judge": {"model": "openai/gpt-4o-mini"},
+                    "reviewer": {"model": "anthropic/claude-haiku-4-5"},
+                },
+            }
+        ),
+        encoding="utf-8",
     )
-    assert config(model_cache={"ttl_seconds": 60}).model_cache.ttl_seconds == 60
-    for invalid in ({"ttl_seconds": 0}, {"max_entries": True}, {"ttl": 60}, []):
-        with pytest.raises(ConfigurationError):
-            config(model_cache=invalid)
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith(("OPENAI_", "ANTHROPIC_"))
+    }
+    env.update(QUARRY_PLUGIN_CONFIG=str(config), LITELLM_LOCAL_MODEL_COST_MAP="True")
+    server = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "quarry.plugin.server",
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=env,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(server.communicate(), 60)
+    finally:
+        if server.returncode is None:
+            server.kill()
+            await server.wait()
+
+    assert server.returncode == 0
+    assert "Inference model" not in stderr.decode()
+    assert stdout == b""
 
 
 async def test_plugin_compiles_and_scans_with_reviewed_content_transforms(tmp_path, monkeypatch):

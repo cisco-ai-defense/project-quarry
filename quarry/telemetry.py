@@ -33,19 +33,19 @@ MAX_MODEL_USAGE_CALLS: Final = 1_000_000
 MAX_MODEL_ALIAS_CHARS: Final = 200
 MAX_MODEL_OPERATION_CHARS: Final = 64
 
-ModelOperation = Literal["score", "classify", "complete", "input_tokens"]
+ModelOperation = Literal["score", "classify", "complete", "input_tokens", "transform"]
 
 _PUBLIC_OPERATIONS: Final[dict[str, ModelOperation]] = {
     "score": "score",
     "classify": "classify",
     "classify_messages": "classify",
+    "classify_window_batch": "classify",
+    "encode_window_input": "input_tokens",
+    "window_token_counts": "input_tokens",
     "complete": "complete",
     "complete_message": "complete",
     "tokenize": "input_tokens",
-    "encode_window_input": "input_tokens",
-    "window_token_counts": "input_tokens",
-    "classify_window_batch": "classify",
-    "transform": "complete",
+    "transform": "transform",
 }
 
 
