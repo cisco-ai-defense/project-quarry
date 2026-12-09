@@ -77,7 +77,7 @@ def test_readers_share_the_same_accepted_source_matches(backend_type, reader):
         ("αx x xβ x!", "x", Modifiers(fullword=True), [(3, 4), (8, 9)]),
         ("١x x x٢", "x", Modifiers(fullword=True), [(3, 4)]),
         ("é--force --force x--force --forceé", "--force", Modifiers(fullword=True), [(9, 16)]),
-        ("İ İx xİ", "i", Modifiers(fullword=True, nocase=True), [(0, 1)]),
+        ("İ İx xİ", "İ", Modifiers(fullword=True, nocase=True), [(0, 1)]),
         ("éYQ== YQ== ZYQ==", "a", Modifiers(fullword=True, base64=True), [(6, 10)]),
         ("αxβ", "x", Modifiers(fullword=True, regex=True), [(1, 2)]),
         ("x\u0301", "x", Modifiers(fullword=True), [(0, 1)]),

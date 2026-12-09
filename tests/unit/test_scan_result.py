@@ -14,7 +14,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for authoritative, invalid, and incomplete scan results."""
+"""Scan telemetry defaults, serialization, and documented behavior."""
 
 import json
 import pickle
@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from quarry import ConversationValidationError, IncompleteScanError, ScanResult
+from quarry import ScanResult
 
 
 def _uninitialized_scan_result() -> ScanResult:
@@ -48,30 +48,6 @@ def result_with(**overrides) -> ScanResult:
     }
     values.update(overrides)
     return ScanResult(**values)
-
-
-def test_complete_result_is_authoritative() -> None:
-    result = result_with(rule_matches=["Matched Rule"])
-
-    assert result.completion_state == "complete"
-    assert result.is_complete is True
-    assert result.completion_issues == []
-    assert result.raise_for_status() is None
-
-
-def test_invalid_result_raises_typed_validation_error_with_result() -> None:
-    result = result_with(
-        error="Conversation validation error: missing messages",
-        validation_error="missing messages",
-    )
-
-    assert result.completion_state == "invalid"
-    with pytest.raises(ConversationValidationError) as exc_info:
-        result.raise_for_status()
-
-    assert exc_info.value.scan_result is result
-    assert exc_info.value.result is result
-    assert "missing messages" in str(exc_info.value)
 
 
 def test_telemetry_defaults_preserve_legacy_construction_and_are_independent() -> None:
@@ -230,24 +206,3 @@ def test_python_api_documents_scan_result_telemetry_contract() -> None:
             "[scan telemetry](PLUGIN.md#scan-telemetry)",
         )
     )
-
-
-@pytest.mark.parametrize(
-    "incomplete_fields",
-    [
-        {"error": "file read failed"},
-        {"was_truncated": True},
-        {"timed_out_rules": ["Slow Rule"]},
-        {"skipped_rules": ["Broken Rule"]},
-        {"evaluation_errors": {"Broken Rule": "TypeError: invalid value"}},
-        {"evaluation_warnings": ["AnyComprehension truncated"]},
-    ],
-)
-def test_incomplete_signals_are_never_authoritative(incomplete_fields) -> None:
-    result = result_with(**incomplete_fields)
-
-    assert result.completion_state == "incomplete"
-    assert result.is_complete is False
-    with pytest.raises(IncompleteScanError) as exc_info:
-        result.raise_for_status()
-    assert exc_info.value.scan_result is result

@@ -122,13 +122,12 @@ class ScanResult:
     evaluation_error_categories: dict[str, ScanFailureCategory | str] | None = field(
         default=None, kw_only=True
     )
+    # Submitted conversation count for a batch; None for scalar or older unknown results.
+    batch_size: int | None = field(default=None, kw_only=True)
     # Optional scalar snapshot. Its collection/measurement state does not alter verdicts.
     logical_reads: dict[str, Any] | None = field(default=None, kw_only=True)
     window_observations: dict[str, Any] | None = field(default=None, kw_only=True)
     local_match_work: dict[str, Any] | None = field(default=None, kw_only=True)
-
-    # Submitted conversation count for a batch; None for scalar or older unknown results.
-    batch_size: int | None = field(default=None, kw_only=True)
 
     @staticmethod
     def _validate_batch_size(value: object) -> None:

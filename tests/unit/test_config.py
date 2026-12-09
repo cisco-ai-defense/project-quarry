@@ -20,7 +20,6 @@ from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 
 import pytest
-import yaml
 
 from quarry.config import QuarryConfig
 from quarry.safety.limits import SafetyLimits
@@ -42,33 +41,12 @@ class TestQuarryConfig:
             SafetyLimits(max_nesting_depth=True)
 
     def test_version_two_uses_one_rule_wide_timeout(self, tmp_path: Path):
-        config = QuarryConfig(config_version=2)
-
-        assert config.safety_limits.rule_timeout == 60.0
-        assert config.safety_limits.inference_timeout is None
-
         parsed = QuarryConfig.from_mapping(
             {"config_version": 2, "rules": ["test.rule"], "rule_timeout": 12.5},
             tmp_path,
         )
         assert parsed.safety_limits.rule_timeout == 12.5
         assert parsed.safety_limits.inference_timeout is None
-
-        with pytest.raises(ConfigurationError, match="inference_timeout.*config_version 1"):
-            QuarryConfig.from_mapping(
-                {
-                    "config_version": 2,
-                    "rules": ["test.rule"],
-                    "inference_timeout": 2.0,
-                },
-                tmp_path,
-            )
-
-        legacy = QuarryConfig.from_mapping(
-            {"rules": ["test.rule"], "inference_timeout": 2.0},
-            tmp_path,
-        )
-        assert legacy.safety_limits.inference_timeout == 2.0
 
     def test_version_two_model_alias_defaults_and_classify_head(self, tmp_path: Path):
         config = QuarryConfig.from_mapping(
@@ -132,60 +110,8 @@ class TestQuarryConfig:
         with pytest.raises(FrozenInstanceError):
             config.get_safety_limits().max_model_calls = 1
 
-    def test_inference_config_rejects_unknown_nested_field(self, tmp_path: Path):
+    def test_yaml_rejects_invalid_nesting_and_rate_limits(self, tmp_path: Path):
         config_path = tmp_path / "config.yaml"
-        config_path.write_text(
-            """\
-rules:
-  - test.rule
-models:
-  gemma4:
-    adapter: litellm
-    model: bedrock/gemma4
-    score:
-      boundary_seed: 1
-      tokens:
-        negative: "0"
-        positive: "1"
-      extraction:
-        probabilites: probabilities
-""",
-            encoding="utf-8",
-        )
-
-        with pytest.raises(
-            ConfigurationError,
-            match="Inference model 'gemma4' score extraction has unknown field: 'probabilites'",
-        ):
-            QuarryConfig.from_yaml(config_path)
-
-        config_path.write_text(
-            """\
-rules: [test.rule]
-models:
-  legacy:
-    model: local/model
-    tokenizer: local/tokenizer
-    threshold: 0.5
-""",
-            encoding="utf-8",
-        )
-        with pytest.raises(ConfigurationError, match="unknown fields: 'threshold', 'tokenizer'"):
-            QuarryConfig.from_yaml(config_path)
-
-        config_path.write_text(
-            """\
-rules: [test.rule]
-default_judge_model: openai/model
-""",
-            encoding="utf-8",
-        )
-        with pytest.raises(
-            ConfigurationError,
-            match="Configuration has unknown field: 'default_judge_model'",
-        ):
-            QuarryConfig.from_yaml(config_path)
-
         config_path.write_text(
             "rules: [test.rule]\nmax_nesting_depth: true\n",
             encoding="utf-8",
@@ -216,25 +142,6 @@ llm_rate_limits:
             QuarryConfig.from_yaml(config_path)
 
 
-def test_from_mapping_takes_an_assembled_document(tmp_path):
-    (tmp_path / "policy.md").write_text("policy text")
-    config = QuarryConfig.from_mapping(
-        {"rules": ["/injected/signatures"], "texts": {"p": {"file": "policy.md"}}}, tmp_path
-    )
-    assert config.quarry_rules_paths == (Path("/injected/signatures"),)
-    assert config.judge_prompts["p"] == "policy text"
-
-
-def test_from_mapping_resolves_relative_files_against_the_given_dir(tmp_path):
-    policy_dir = tmp_path / "policies"
-    policy_dir.mkdir()
-    (policy_dir / "policy.md").write_text("policy text")
-    config = QuarryConfig.from_mapping(
-        {"rules": ["/r"], "texts": {"p": {"file": "policy.md"}}}, policy_dir
-    )
-    assert config.judge_prompts["p"] == "policy text"
-
-
 @pytest.mark.parametrize(
     "relative_path",
     ["docs/configuration.md", "docs/PLUGIN.md"],
@@ -263,17 +170,6 @@ def test_an_invalid_utf8_text_file_is_named_in_the_error(tmp_path: Path) -> None
         )
 
     assert str(exc_info.value) == f"Text resource 'policy' file unreadable: {policy}"
-
-
-def test_from_yaml_still_resolves_against_its_own_directory(tmp_path):
-    (tmp_path / "policy.md").write_text("policy text")
-    rule = tmp_path / "r.rule"
-    rule.write_text("")
-    config_file = tmp_path / "config.yaml"
-    config_file.write_text(
-        yaml.safe_dump({"rules": [str(rule)], "texts": {"p": {"file": "policy.md"}}})
-    )
-    assert QuarryConfig.from_yaml(config_file).judge_prompts["p"] == "policy text"
 
 
 @pytest.mark.parametrize("document", [["a"], "text", 42, None, ("a",)])

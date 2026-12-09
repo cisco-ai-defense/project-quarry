@@ -44,6 +44,7 @@ from quarry.telemetry import (
     MAX_MODEL_USAGE_CALLS,
     MAX_MODEL_USAGE_RECORDS,
     MAX_SCAN_SECONDS,
+    ModelOperation,
 )
 from quarry.types.parameters import ParameterBinding
 
@@ -77,7 +78,7 @@ TelemetryModelAlias = Annotated[
     Field(min_length=1, max_length=MAX_MODEL_ALIAS_CHARS),
 ]
 TelemetryOperation = Annotated[
-    Literal["score", "classify", "complete", "input_tokens", "spans"],
+    ModelOperation,
     Field(max_length=MAX_MODEL_OPERATION_CHARS),
 ]
 
@@ -486,8 +487,8 @@ class ScanEntry(TypedDict):
     completion_state: CompletionState
     failures: list[FailureRecord]
     timings: TimingSummary
-    model_usage: ModelUsageSummary
-    models_called: ModelsCalled
+    model_usage: NotRequired[ModelUsageSummary]
+    models_called: NotRequired[ModelsCalled]
     diagnostics: list[Diagnostic]
     decision_scores: dict[str, JsonNumber | None]
     matched: NotRequired[bool]
