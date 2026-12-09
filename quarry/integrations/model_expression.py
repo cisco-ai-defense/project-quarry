@@ -606,7 +606,7 @@ async def evaluate_model_expression(
         if message is MISSING:
             return context.conversation.messages[0:0]
         if not isinstance(message, Message) or owner is None:
-            raise ValueError("a promoted message must retain its owning selection")
+            raise ValueError("a promoted message is not present in its owning selection")
         return owner
     if kind == "slice":
         base = await evaluate_model_expression(
@@ -1389,6 +1389,8 @@ async def _stream_quantifier_spans(
     children = expression.children
     arguments = (context, event, environment, trace, regex_backend)
     raise_if_evaluation_expired()
+    # A Boolean reader can consume pattern spans under the rule deadline without
+    # building a list. The collection limit still applies to materialized inputs.
     if kind == "string_spans":
         async for span in _pattern_spans(expression, *arguments, ordered=ordered):
             yield span
@@ -1641,6 +1643,7 @@ def _outermost_spans(items: tuple[ResultItem[Span], ...]) -> list[ResultItem[Spa
         if furthest is None or end > furthest:
             kept.append(items[index])
             furthest = end
+    raise_if_evaluation_expired()
     return kept
 
 
@@ -1815,6 +1818,12 @@ async def _dispatch_model_call(expression, alias, operation, arguments, context,
         messages, threshold = arguments
         if not isinstance(messages, Messages):
             raise TypeError("model().spans() input must be Messages")
+        if not messages.shares_source_with(context.conversation.messages) and not all(
+            messages._root._origins[ordinal] is not None
+            or _synthetic_key(messages._message_at(ordinal)) is not None
+            for ordinal in messages._ordinals
+        ):
+            raise ValueError("model().spans() input must read located text")
         messages.assert_self_contained()
         return await backend.model_span_messages(
             alias,

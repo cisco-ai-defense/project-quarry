@@ -64,11 +64,11 @@ def _user(*contents: str) -> dict:
     return {"messages": [{"role": "user", "content": content} for content in contents]}
 
 
-def _call(name: str, call_id: str) -> dict:
+def _call(name: str, call_id: str, arguments: str = "{}") -> dict:
     return {
         "role": "assistant",
         "tool_calls": [
-            {"id": call_id, "type": "function", "function": {"name": name, "arguments": "{}"}}
+            {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
         ],
     }
 
@@ -870,8 +870,15 @@ def test_distinct_argument_reads_stop_at_the_inspection_deadline(
     )
 
     if fail_on_timeout:
-        with pytest.raises(QuarryTimeoutError, match="Scan deadline exceeded"):
+        with pytest.raises(QuarryTimeoutError, match="Scan deadline exceeded") as exc_info:
             asyncio.run(scanner.scan_data_async(conversation, deadline_seconds=0.05))
+        assert exc_info.value.scan_result.model_usage == {
+            "calls": 0,
+            "records": [],
+            "truncated": False,
+        }
+        assert exc_info.value.scan_result.completion_state == "incomplete"
+        assert set(exc_info.value.scan_result.rule_timings or {}) == {"Read"}
     else:
         result = asyncio.run(scanner.scan_data_async(conversation, deadline_seconds=0.05))
     assert 0 < len(decoded) < len(arguments)
@@ -1140,8 +1147,12 @@ _CAPPED_JOIN = (
 )
 _PAST_THE_CANDIDATE_CAP = {
     "messages": [
-        *_user(*(f"m{i}" for i in range(257)))["messages"],
+        *_user(*(f"m{i}" for i in range(256)))["messages"],
         {"role": "assistant", "content": "a"},
+        # Only the 257th candidate would match. The batch must report the cap.
+        _call("y", "before"),
+        {"role": "user", "content": "last"},
+        _call("x", "after", '{"cmd": "run last"}'),
     ]
 }
 

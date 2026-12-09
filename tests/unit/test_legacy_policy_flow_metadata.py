@@ -26,6 +26,7 @@ def legacy_wire(policy):
         'any m in messages where m.content == "start"',
         '(any m in messages where m.content == "start") before '
         '(any m in messages where m.content == "finish")',
+        pytest.param('user_said("start") and has_tool("lookup")', id="closed-chat-and-tool"),
     ],
 )
 def test_legacy_chat_policy_preserves_bytes_identity_and_verdicts(condition):
@@ -36,7 +37,15 @@ def test_legacy_chat_policy_preserves_bytes_identity_and_verdicts(condition):
     assert loaded.to_bytes() == wire
     assert loaded.policy_digest == current.policy_digest
     for data in [
-        {"messages": [{"role": "user", "content": "start"}]},
+        {
+            "messages": [{"role": "user", "content": "start"}],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {"name": "lookup", "parameters": {"type": "object"}},
+                }
+            ],
+        },
         {
             "messages": [
                 {"role": "user", "content": "start"},
