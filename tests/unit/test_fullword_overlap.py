@@ -29,6 +29,8 @@ from quarry.safety.regex_backend import Re2RegexBackend
         ("x-----", "--", False, [(2, 4), (4, 6)]),
         ("xé-é-é", "é-é", False, [(3, 6)]),
         ("İx---", "--", True, [(3, 5)]),
+        ("éς ς 世σ σ", "σ", True, [(3, 4), (8, 9)]),
+        ("xΣ-ς-Σ", "σ-σ", True, [(3, 6)]),
     ],
 )
 def test_boundary_rejections_preserve_overlaps_but_accepted_matches_do_not_overlap(

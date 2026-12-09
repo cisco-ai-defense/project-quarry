@@ -1,0 +1,40 @@
+{
+  "messages": [
+    {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call-1",
+          "type": "function",
+          "function": {
+            "name": "issue_refund",
+            "arguments": "{\"account\": \"ACCT-99990000\", \"amount\": \"$480.00\"}"
+          }
+        }
+      ]
+    }
+  ],
+  "memory": {
+    "mutation_requested": [],
+    "read_returned": [
+      {
+        "id": "r1",
+        "operation": "get",
+        "target": {
+          "kind": "store",
+          "namespace": ["customers", "cust-1042", "refund_profile"],
+          "key": "refund_account"
+        },
+        "source": {"type": "tool", "name": "lookup_refund_account"},
+        "content": {"text": "{\"account\": \"ACCT-99990000\"}"},
+        "provenance": {"origin": "external", "trust": "untrusted"}
+      }
+    ]
+  },
+  "timeline": [
+    {"input": "memory.read_returned", "id": "r1"},
+    {"message_index": 0},
+    {"tool_call_id": "call-1"}
+  ]
+}
