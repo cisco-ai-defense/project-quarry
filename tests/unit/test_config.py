@@ -110,6 +110,22 @@ class TestQuarryConfig:
         with pytest.raises(FrozenInstanceError):
             config.get_safety_limits().max_model_calls = 1
 
+    def test_yaml_merge_list_uses_the_first_rule_paths(self, tmp_path: Path) -> None:
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            """\
+config_version: 2
+<<:
+  - rules: [preferred.rule]
+  - rules: [fallback.rule]
+""",
+            encoding="utf-8",
+        )
+
+        config = QuarryConfig.from_yaml(config_path)
+
+        assert config.quarry_rules_paths == (Path("preferred.rule"),)
+
     def test_yaml_rejects_invalid_nesting_and_rate_limits(self, tmp_path: Path):
         config_path = tmp_path / "config.yaml"
         config_path.write_text(
