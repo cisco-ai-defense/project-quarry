@@ -399,7 +399,7 @@ requires-dist = [
     { name = "pygments", specifier = ">=2.21.0" },
     { name = "pyjwt", marker = "extra == 'plugin'", specifier = ">=2.15.0" },
     { name = "python-dotenv", marker = "extra == 'inference'", specifier = ">=1.2.4" },
-    { name = "pyyaml", specifier = ">=6.0,!=6.0.4,<7" },
+    { name = "pyyaml", specifier = ">=6.0.0,<6.0.4" },
     { name = "requests", marker = "extra == 'inference'", specifier = ">=2.33.0" },
     { name = "rich", specifier = "==15.0.0" },
     { name = "urllib3", marker = "extra == 'inference'", specifier = ">=2.8.0" },
