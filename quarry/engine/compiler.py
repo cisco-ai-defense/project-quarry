@@ -4117,13 +4117,13 @@ class _Compiler:
                 return None
             from_conversation = inner[0] == "conversation"
             steps = () if from_conversation else inner[1]
-            for position, field in enumerate(node.fields):
-                if field == "messages":
+            for position, field_name in enumerate(node.fields):
+                if field_name == "messages":
                     if not (from_conversation and steps == () and position == 0):
                         return None
                     continue
-                if field in _ROLE_VIEW_SURFACES:
-                    steps = (*steps, ("role", field))
+                if field_name in _ROLE_VIEW_SURFACES:
+                    steps = (*steps, ("role", field_name))
                 else:
                     return None
             return ("pipeline", steps)
