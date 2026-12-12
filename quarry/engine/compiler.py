@@ -4117,13 +4117,13 @@ class _Compiler:
                 return None
             from_conversation = inner[0] == "conversation"
             steps = () if from_conversation else inner[1]
-            for position, field in enumerate(node.fields):
-                if field == "messages":
+            for position, field_name in enumerate(node.fields):
+                if field_name == "messages":
                     if not (from_conversation and steps == () and position == 0):
                         return None
                     continue
-                if field in _ROLE_VIEW_SURFACES:
-                    steps = (*steps, ("role", field))
+                if field_name in _ROLE_VIEW_SURFACES:
+                    steps = (*steps, ("role", field_name))
                 else:
                     return None
             return ("pipeline", steps)
@@ -4607,9 +4607,8 @@ class _Compiler:
                 threshold = cls._lit_float(fc.args[2])
             if len(fc.args) > 3:
                 class_index = cls._lit_index(fc.args[3])
-        elif fc.name == "model_score":
-            if len(fc.args) > 2:
-                class_index = cls._lit_index(fc.args[2])
+        elif fc.name == "model_score" and len(fc.args) > 2:
+            class_index = cls._lit_index(fc.args[2])
         return threshold, class_index
 
     @staticmethod
