@@ -138,7 +138,7 @@ overlap. Exceeding 4,000,000 range work units raises an evaluation error and lea
 incomplete. Preparation yields for cancellation and checks the active evaluation deadline.
 A failed or cancelled split cancels and joins its owned token probes before returning, including
 when its caller repeats cancellation while probe cleanup is still running.
-Current policies use compiler 22 and compiled-policy format 10. Recompile earlier policies from
+Current policies use compiler 23 and compiled-policy format 10. Recompile earlier policies from
 their saved rule source before loading them.
 
 Empty parts have no effect. Source-backed parts must share one source; explicitly constructed text

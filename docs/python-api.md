@@ -124,6 +124,29 @@ Unknown exceptions are never treated as a clean result. A directly raised except
 caller cancellation or `fail_on_timeout`, retains its existing behavior and does not become a
 returned failure record.
 
+To render a parsed condition back to public DSL syntax, use the bounded renderer:
+
+```python
+from quarry.dsl.parser import DSLParser
+from quarry.types.dsl.render import ConditionRenderError, render_condition
+
+rule = DSLParser().parse('rule "Read" condition: messages[0].content == "🔥"')
+written = render_condition(rule.condition)
+assert DSLParser().parse('rule "Read" condition: ' + written).condition == rule.condition
+```
+
+`render_condition` preserves the grammar's precedence and literal/regex spelling semantics.
+Its keyword limits default to `max_nodes=50_000`, `max_depth=128` and
+`max_output=1_000_000`; each must be a positive plain integer. Rendering uses iterative graph
+validation and output traversal. Unsupported or malformed nodes, cycles and exceeded limits
+raise `ConditionRenderError`. Scalar and container subclasses are rejected rather than
+converted through host callbacks. Compiler and visualization entry points convert rendering
+failures to bounded diagnostics. Rendering a parsed condition does not require its source text.
+Internal diagnostic placeholders retain their established display conventions; for example,
+an empty internal transform displays as `messages.transform()`.
+Extraction keeps its parsed operation and argument count: selection/alias receivers retain
+function-call spelling, and explicit trailing `null` bounds retain positional spelling.
+
 For batches, `rule_name` uses `conv_N:rule` for rule failures and `conv_N` for a whole-child
 failure. The batch can also carry an unattributed `unknown` record for its aggregate error
 summary. An empty batch has `invalid_input`. Both matched and unmatched complete scans have
@@ -167,7 +190,7 @@ result.raise_for_status()
 
 Authenticate stored compiled bytes before passing them to the loader. The loader checks the wire version, compiler version, rule requirement, and runtime resource identity; it does not prove arbitrary bytes came from your build. Recompile source after an incompatible version change. Policies with bound text parameters also require the host to manage their evidence key and follow the loader's key requirements.
 
-The loader accepts compiler-22, format-10 policies. The format preserves source-declared resources even when constant folding removes the corresponding expression. The loader preserves the serialized bytes and policy identity of compatible chat-only artifacts that omit flow preflight metadata. Policies that read declared inputs or order input items require that metadata. Recompile earlier policies from their rule source.
+The loader accepts compiler-23, format-10 policies. The format preserves source-declared resources even when constant folding removes the corresponding expression. The loader preserves the serialized bytes and policy identity of compatible chat-only artifacts that omit flow preflight metadata. Policies that read declared inputs or order input items require that metadata. Recompile earlier policies from their rule source.
 
 See [parameters](parameters.md) for binding and digest behavior. Public result, exception, conversation, and message types are exported from `quarry`; configuration classes live in `quarry.config`.
 
