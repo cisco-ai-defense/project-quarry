@@ -14,6 +14,7 @@ from quarry.integrations import model_expression
 from quarry.safety import timer
 from quarry.safety.limits import SafetyLimits
 from quarry.types.messages import Messages
+from quarry.types.results import CollectionResult, ProducerRef, ResultItem, Span
 
 
 @pytest.mark.parametrize("restored", [False, True])
@@ -131,4 +132,33 @@ async def test_pattern_stream_checks_deadline_after_matching(monkeypatch, kind):
     with timer.evaluation_deadline(1):
         with pytest.raises(timer.QuarryTimeoutError):
             await model_expression.evaluate_model_expression(expression, context)
+        now = 0.0
+
+
+@pytest.mark.parametrize("operation", ["union", "outermost"])
+@pytest.mark.parametrize("already_expired", [False, True], ids=["during-work", "at-entry"])
+def test_materialized_span_operations_honor_deadline(monkeypatch, operation, already_expired):
+    messages = Messages.from_openai([{"role": "user", "content": "abc"}])
+    items = tuple(
+        ResultItem(str(index), messages._bind_span(Span(0, index, index + 1))) for index in range(2)
+    )
+    spans = CollectionResult("span_collection", None, ProducerRef("rule", "Read", "test"), items)
+    now = 0.0
+    coordinates = model_expression._containment_ends
+
+    def expire_during_comparison(span):
+        nonlocal now
+        now = 2.0
+        return coordinates(span)
+
+    monkeypatch.setattr(timer, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(model_expression, "_containment_ends", expire_during_comparison)
+    with timer.evaluation_deadline(1):
+        if already_expired:
+            now = 2.0
+        with pytest.raises(timer.QuarryTimeoutError):
+            if operation == "union":
+                model_expression._union_spans([] if already_expired else [spans])
+            else:
+                model_expression._outermost_spans(() if already_expired else items)
         now = 0.0

@@ -1601,8 +1601,10 @@ def _score(span: Span) -> float:
 
 
 def _union_spans(lists: list[CollectionResult[Span]]) -> CollectionResult[Span]:
+    raise_if_evaluation_expired()
     kept: dict[tuple[Span, int | None], tuple[int, ResultItem[Span]]] = {}
     for order, item in enumerate(item for spans in lists for item in spans.items):
+        raise_if_evaluation_expired()
         unscored = replace(item.value, score=None)
         key = (unscored, id(unscored._source) if unscored.source is not None else None)
         earlier = kept.get(key)
@@ -1610,6 +1612,7 @@ def _union_spans(lists: list[CollectionResult[Span]]) -> CollectionResult[Span]:
             kept[key] = (order if earlier is None else earlier[0], item)
     items = [item for _, item in sorted(kept.values(), key=lambda pair: pair[0])]
     items.sort(key=lambda item: _containment_ends(item.value))
+    raise_if_evaluation_expired()
     categories = {spans.category for spans in lists}
     return CollectionResult(
         output_type="span_collection",
@@ -1620,8 +1623,10 @@ def _union_spans(lists: list[CollectionResult[Span]]) -> CollectionResult[Span]:
 
 
 def _outermost_spans(items: tuple[ResultItem[Span], ...]) -> list[ResultItem[Span]]:
+    raise_if_evaluation_expired()
     longest: dict[_SpanPoint, tuple[_SpanPoint, int]] = {}
     for index, item in enumerate(items):
+        raise_if_evaluation_expired()
         start, end = _containment_ends(item.value)
         best = longest.get(start)
         if (
@@ -1633,10 +1638,12 @@ def _outermost_spans(items: tuple[ResultItem[Span], ...]) -> list[ResultItem[Spa
     kept = []
     furthest: _SpanPoint | None = None
     for start in sorted(longest):
+        raise_if_evaluation_expired()
         end, index = longest[start]
         if furthest is None or end > furthest:
             kept.append(items[index])
             furthest = end
+    raise_if_evaluation_expired()
     return kept
 
 
