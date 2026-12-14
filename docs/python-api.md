@@ -78,7 +78,7 @@ adapter-attempt counts:
 ```
 
 The `model` value is the configured public alias. The operations are `score`, `classify`,
-`complete`, `input_tokens`, and `transform`. Window encoding and token-count requests use
+`complete`, `input_tokens`, `transform`, and `spans`. Window encoding and token-count requests use
 `input_tokens`. A window classification batch counts as one `classify` attempt per adapter
 invocation, regardless of how many windows it contains. The summary excludes prompts, model
 content, responses, endpoints, credentials, trace data, and pricing. Telemetry is diagnostic
@@ -87,7 +87,8 @@ and leaves the verdict and completion state unchanged.
 `ScanResult.batch_size` records the submitted conversation count. It is zero for an empty
 batch and `None` for individual scans and older saved results. CSV match rows retain only the
 matched rule's timing, including its batch average. A result without matches retains the
-complete timing map in its single CSV row.
+complete timing map in its single CSV row. Older results restore absent `logical_reads`,
+`window_observations`, and `local_match_work` reports as `None`.
 
 Payload preparation, adapter execution, and limiter cleanup share the logical call deadline.
 When preparation exhausts the budget, Quarry skips the adapter and charges zero attempts.

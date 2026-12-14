@@ -147,32 +147,24 @@ class ScanResult:
         unknown = set(state) - field_names
         if unknown:
             raise ValueError("ScanResult pickle state contains unknown fields")
-        optional = {
-            "model_usage",
+        optional_reports = (
             "rule_timings",
             "batch_size",
             "logical_reads",
-            "local_match_work",
             "window_observations",
-        }
-        missing = field_names - set(state) - optional
+            "local_match_work",
+        )
+        missing = field_names - set(state) - {"model_usage", *optional_reports}
         if missing:
             raise ValueError("ScanResult pickle state is missing required fields")
         self._validate_batch_size(state.get("batch_size"))
         for name, value in state.items():
             object.__setattr__(self, name, value)
-        if "rule_timings" not in state:
-            object.__setattr__(self, "rule_timings", None)
+        for name in optional_reports:
+            if name not in state:
+                object.__setattr__(self, name, None)
         if "model_usage" not in state:
             object.__setattr__(self, "model_usage", empty_model_usage())
-        if "batch_size" not in state:
-            object.__setattr__(self, "batch_size", None)
-        if "logical_reads" not in state:
-            object.__setattr__(self, "logical_reads", None)
-        if "window_observations" not in state:
-            object.__setattr__(self, "window_observations", None)
-        if "local_match_work" not in state:
-            object.__setattr__(self, "local_match_work", None)
 
     @property
     def failures(self) -> tuple[ScanFailure, ...]:
