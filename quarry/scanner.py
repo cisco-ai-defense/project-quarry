@@ -676,7 +676,9 @@ class DSLScanner:
 
         if self.config.local_match_work is not None:
             self.config.local_match_work.validate_rules(
-                tuple(rule.name for rule, _ in parsed_rules)
+                (entry_rule,)
+                if entry_rule is not None
+                else tuple(rule.name for rule, _ in parsed_rules)
             )
 
         adapter_kwargs: dict[str, Any] = (
@@ -698,7 +700,7 @@ class DSLScanner:
         rules = link_public_rule_calls(rules, active_sources)
         if entry_rule is not None:
             if entry_rule not in rules:
-                raise ValueError(f"No compiled entry rule named {entry_rule!r}")
+                raise ValueError(f"entry_rule does not name a compiled rule: {entry_rule!r}")
             # Linking embeds the selected rule’s helpers in its condition.
             rules = {entry_rule: rules[entry_rule]}
             active_sources = {entry_rule: active_sources[entry_rule]}
