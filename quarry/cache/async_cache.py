@@ -21,6 +21,7 @@ import asyncio
 import concurrent.futures
 import inspect
 import math
+import os
 import sys
 import threading
 import time
@@ -37,6 +38,7 @@ from quarry.cache.constants import (
     RESULT_CACHE_MAX_ENTRIES,
     RESULT_CACHE_TTL_SECONDS,
 )
+from quarry.cache.scan_responses import ResponseReader, ScanLease, ScanResponses
 from quarry.safety.timer import (
     QuarryTimeoutError,
     current_evaluation_deadline,
@@ -60,18 +62,30 @@ def scan_scope(scan: object = None) -> Generator[object, None, None]:
     """Run one scan, or resume ``scan`` (as its deferred evidence does): the calls it starts
     are its own."""
 
-    scan = object() if scan is None else scan
+    scan = ScanResponses() if scan is None else scan
+    if type(scan) is ScanResponses and scan.pid != os.getpid():
+        scan = ScanResponses()
+    lease = ScanLease(scan if type(scan) is ScanResponses else None)
     token = _scan.set(scan)
     try:
         yield scan
     finally:
-        _scan.reset(token)
+        try:
+            _scan.reset(token)
+        finally:
+            lease.close()
 
 
 def current_scan() -> object:
     """Return the running scan, for resuming it with ``scan_scope``."""
 
     return _scan.get()
+
+
+def retain_scan() -> ScanLease:
+    """Keep the current scan's replies until explicitly owned deferred work closes."""
+    scan = _scan.get()
+    return ScanLease(scan if type(scan) is ScanResponses else None)
 
 
 class SlidingTTLCache(MutableMapping):
@@ -546,6 +560,11 @@ class AsyncFunctionCache:
                 raise_if_evaluation_expired()
             finally:
                 await self._leave(pending)
+
+    def response_reader(self, key: bytes) -> ResponseReader:
+        """Read one model reply with this scan's explicit acceptance lifetime."""
+        scan = _scan.get()
+        return ResponseReader(self, key, scan if type(scan) is ScanResponses else None)
 
     def forget(self, key: bytes, *, expected: Any = _MISSING) -> None:
         """Drop the result kept under ``key``, so the next caller calls again; a call
