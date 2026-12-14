@@ -124,6 +124,8 @@ class ScanResult:
     )
     # Submitted conversation count for a batch; None for scalar or older unknown results.
     batch_size: int | None = field(default=None, kw_only=True)
+    # Optional scalar snapshot. Its collection/measurement state does not alter verdicts.
+    logical_reads: dict[str, Any] | None = field(default=None, kw_only=True)
 
     @staticmethod
     def _validate_batch_size(value: object) -> None:
@@ -143,7 +145,11 @@ class ScanResult:
         unknown = set(state) - field_names
         if unknown:
             raise ValueError("ScanResult pickle state contains unknown fields")
-        missing = field_names - set(state) - {"model_usage", "rule_timings", "batch_size"}
+        missing = (
+            field_names
+            - set(state)
+            - {"model_usage", "rule_timings", "batch_size", "logical_reads"}
+        )
         if missing:
             raise ValueError("ScanResult pickle state is missing required fields")
         self._validate_batch_size(state.get("batch_size"))
@@ -155,6 +161,8 @@ class ScanResult:
             object.__setattr__(self, "model_usage", empty_model_usage())
         if "batch_size" not in state:
             object.__setattr__(self, "batch_size", None)
+        if "logical_reads" not in state:
+            object.__setattr__(self, "logical_reads", None)
 
     @property
     def failures(self) -> tuple[ScanFailure, ...]:
