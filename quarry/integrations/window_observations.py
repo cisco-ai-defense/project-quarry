@@ -258,10 +258,11 @@ class _WindowObservationStore:
                 event.cut if event.cut is not None else identity,
                 frame["reply"],
             )
+            accepted_cache = frame["cached"] if event.outcome == "succeeded" else None
             if key in seen:
                 row = seen[key]
                 row["reads"] += 1
-                if frame["cached"] is False:
+                if accepted_cache is False:
                     row["cached"] = False
                 continue
             label_cost = sum(
@@ -311,7 +312,7 @@ class _WindowObservationStore:
                 "window_count": frame["window_count"],
                 "source_characters": dict(frame["source_characters"]),
                 "covered_tokens": dict(frame["covered_tokens"]),
-                "cached": frame["cached"] if event.outcome in ("succeeded", "not_sent") else None,
+                "cached": accepted_cache,
                 "state": state,
                 "probabilities": vectors,
                 "probability_states": states,
