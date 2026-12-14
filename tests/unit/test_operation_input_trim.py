@@ -536,7 +536,9 @@ async def test_empty_trim_does_not_leak_omission_evidence_to_a_later_spans_call(
 
 async def test_trim_wait_respects_the_inspection_deadline(tmp_path, monkeypatch):
     released = asyncio.Event()
-    now = timer.time.monotonic()
+    clock_start = 254.1
+    now = clock_start
+    budget = 10
     rule_timeouts = []
 
     def clock():
@@ -544,9 +546,11 @@ async def test_trim_wait_respects_the_inspection_deadline(tmp_path, monkeypatch)
 
     def arm_timeout(seconds):
         # Keep the real cancellation path, but expire it only after tokenization starts.
-        assert seconds == 10
         deadline = timer.current_evaluation_deadline()
         assert deadline is not None and deadline.error_message == "Policy batch deadline exceeded"
+        assert deadline.expires_at == clock_start + budget
+        # Subtracting the clock from the absolute deadline can round the duration.
+        assert seconds == deadline.expires_at - now
         timeout = asyncio.timeout(seconds)
         rule_timeouts.append((asyncio.get_running_loop(), timeout, deadline))
         return timeout
@@ -575,7 +579,7 @@ async def test_trim_wait_respects_the_inspection_deadline(tmp_path, monkeypatch)
                 released.set()
 
     policy, adapter, _ = trim_policy(tmp_path, "classify", "trim(messages, 6)", adapter=Waiting())
-    result = await asyncio.wait_for(policy.scan_async(DATA, deadline_seconds=10), timeout=2)
+    result = await asyncio.wait_for(policy.scan_async(DATA, deadline_seconds=budget), timeout=2)
     assert not result.is_complete
     assert result.timed_out_rules == ["Read"]
     await asyncio.wait_for(released.wait(), timeout=2)
