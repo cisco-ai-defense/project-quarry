@@ -39,6 +39,7 @@ from quarry.engine.symbolic_dfa import DFA
 from quarry.engine.temporal import Formula
 
 if TYPE_CHECKING:
+    from quarry.engine.atoms import ModelExpression
     from quarry.engine.witness import ModelResultEvidence
 
 # Bump when compilation or admission semantics change in a way that must invalidate
@@ -59,7 +60,12 @@ if TYPE_CHECKING:
 # Compiler-22 preserves nested alias scope and source-declared resource admission
 # in saved policies after their executable conditions are constant-folded.
 # Compiler-23 preserves extraction operation kinds and explicit default bounds in labels.
-COMPILER_VERSION = "compiler-23"
+# Compiler-24 stores computed message frames and grouped map values. Format 11 carries
+# the child plans for computed conditions.
+COMPILER_VERSION = "compiler-24"
+
+MAX_COMPUTED_CONDITIONS = 256
+MAX_COMPUTED_CONDITION_DEPTH = 16
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +103,14 @@ class FlowRequirement:
     static_formula: Formula | None = None
     static_sustained: tuple[Formula, ...] = ()
     clock_surfaces: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ComputedConditionPlan:
+    """A full compiled condition evaluated over a computed message selection."""
+
+    source: ModelExpression
+    artifact: CompiledRuleArtifact
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +247,7 @@ class CompiledRuleArtifact:
     tool_quantifiers: dict[str, ToolQuantifierPlan] = field(default_factory=dict)
     # Each closed part's atom (a part of a body that reads no element) and its automaton.
     closed_conditions: dict[str, ClosedPlan] = field(default_factory=dict)
+    computed_conditions: dict[str, ComputedConditionPlan] = field(default_factory=dict)
     # A public rule call compiles its condition as a nested rule over selected messages.
     split_checks: dict[str, CompiledRuleArtifact] = field(default_factory=dict)
     declared_resources: dict[str, frozenset] = field(default_factory=dict)
@@ -285,7 +300,8 @@ class CompiledRuleArtifact:
 
     def _atom_reads(self, atom_id: str, *, clocks: bool = True) -> frozenset[str]:
         spec = self.atom_specs[atom_id]
-        expression = spec.model_expression
+        computed = self.computed_conditions.get(atom_id)
+        expression = computed.source if computed is not None else spec.model_expression
         reads = {spec.selector}
         if spec.predicate == "closed":
             # The closed automaton's atoms supply its reads.
@@ -296,7 +312,7 @@ class CompiledRuleArtifact:
                 reads.add("tools")
             if spec.domain == AtomDomain.STATIC and not expression.reads_messages:
                 reads.discard(spec.selector)
-        check = self.split_checks.get(atom_id)
+        check = computed.artifact if computed is not None else self.split_checks.get(atom_id)
         if check is not None:
             inner = (
                 check.read_surfaces if clocks else check.read_surfaces - check.clock_only_surfaces
@@ -304,7 +320,13 @@ class CompiledRuleArtifact:
             if expression is not None and not expression.reads_messages:
                 inner = frozenset(s for s in inner if s == "tools" or "." in s)
             reads.update(inner)
+        reads.discard("")
         return frozenset(reads)
+
+    def _child_checks(self):
+        yield from self.split_checks.items()
+        for atom_id, plan in self.computed_conditions.items():
+            yield atom_id, plan.artifact
 
     @cached_property
     def orders_input_items(self) -> bool:
@@ -312,9 +334,7 @@ class CompiledRuleArtifact:
 
         active = self.automaton_atoms
         return "orders input items" in self.notes or any(
-            check.orders_input_items
-            for atom_id, check in self.split_checks.items()
-            if atom_id in active
+            check.orders_input_items for atom_id, check in self._child_checks() if atom_id in active
         )
 
     @cached_property
@@ -322,7 +342,7 @@ class CompiledRuleArtifact:
         """Sections read only as steps of a bounded shared clock."""
 
         active = self.automaton_atoms
-        checks = [check for atom_id, check in self.split_checks.items() if atom_id in active]
+        checks = [check for atom_id, check in self._child_checks() if atom_id in active]
         clocks = {
             surface
             for requirement in self.flow_requirements
@@ -338,6 +358,33 @@ class CompiledRuleArtifact:
         for requirement in self.flow_requirements:
             read.update(requirement.ambient_surfaces)
         return frozenset(clocks - read)
+
+
+def validate_child_artifact_limits(artifact: CompiledRuleArtifact) -> None:
+    """Bound the complete occurrence graph, including across public rule calls."""
+    pending: list[tuple[CompiledRuleArtifact, tuple[int, ...], int]] = [(artifact, (), 0)]
+    count = computed = 0
+    while pending:
+        current, path, depth = pending.pop()
+        if id(current) in path:
+            raise ValueError("called-rule artifact contains a cycle")
+        if len(path) > MAX_NESTED_RULE_DEPTH:
+            raise ValueError(f"called-rule depth exceeds {MAX_NESTED_RULE_DEPTH}")
+        count += 1
+        if count > MAX_NESTED_RULE_CHECKS:
+            raise ValueError(f"called-rule check count exceeds {MAX_NESTED_RULE_CHECKS}")
+        if depth > MAX_COMPUTED_CONDITION_DEPTH:
+            raise ValueError(
+                f"computed message condition depth exceeds {MAX_COMPUTED_CONDITION_DEPTH}"
+            )
+        computed += len(current.computed_conditions)
+        if computed > MAX_COMPUTED_CONDITIONS:
+            raise ValueError(f"computed message condition count exceeds {MAX_COMPUTED_CONDITIONS}")
+        ancestors = (*path, id(current))
+        pending.extend((child, ancestors, depth) for child in current.split_checks.values())
+        pending.extend(
+            (plan.artifact, ancestors, depth + 1) for plan in current.computed_conditions.values()
+        )
 
 
 AtomEvaluationStatus = Literal["evaluated_true", "evaluated_false", "skipped"]

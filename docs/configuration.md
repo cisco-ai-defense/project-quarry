@@ -328,8 +328,8 @@ resolution, models use the same strict validation and immutable runtime represen
 written-out aliases.
 
 Prepared policies bind registered transforms to their complete reviewed definition. Quarry uses
-`compiler-23` and compiled-policy format 10. Recompile earlier artifacts from their rule source.
-Format 10 retains source-declared resources even when constant folding removes their expressions.
+`compiler-24` and compiled-policy format 11. Recompile earlier artifacts from their rule source.
+Format 11 retains source-declared resources even when constant folding removes their expressions.
 The compiler retains occurrence-specific message selection and binds decoded tool arguments to
 the rule that reads them.
 
