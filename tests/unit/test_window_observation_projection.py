@@ -128,3 +128,26 @@ async def test_empty_selected_input_remains_measured_zero_at_the_minimum_work_bu
     assert result.is_complete and row["state"] == "not_sent"
     assert row["source_characters"] == row["covered_tokens"] == {"state": "measured", "value": 0}
     assert row["probabilities"] == [] and adapter.requests == adapter.encodings == []
+
+
+@pytest.mark.parametrize("outcome", ["succeeded", "failed", "cancelled", "pending"])
+@pytest.mark.parametrize("starter_first", [True, False])
+def test_deduplicated_window_reads_only_report_accepted_cache_provenance(outcome, starter_first):
+    store = window_observations._WindowObservationStore(WindowObservationLimits())
+    reader = SimpleNamespace(scope=0, rule="R", phase="decision")
+    event = SimpleNamespace(model="segments", operation="spans", outcome=outcome, cut=b"c" * 32)
+    measurement = {"state": "measured", "value": 1}
+    starter, waiter = b"s" * 32, b"w" * 32
+    for identity in (starter, waiter):
+        store.note_input(identity, "characters", 1, measurement, measurement)
+        assert store.begin_reply(identity, b"r" * 16, "synthetic", 1, identity == waiter)
+
+    identities = (starter, waiter) if starter_first else (waiter, starter)
+    report = store.report(
+        [(reader, identity) for identity in identities],
+        {starter: event, waiter: event},
+        finalized=outcome != "pending",
+    )
+    (row,) = report["rows"]
+    assert row["outcome"] == outcome and row["reads"] == 2
+    assert row["cached"] is (False if outcome == "succeeded" else None)
