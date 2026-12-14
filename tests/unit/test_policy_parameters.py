@@ -33,8 +33,10 @@ from types import SimpleNamespace
 import pytest
 
 import quarry.policy as policy_module
+import quarry.scanner as scanner_module
+from quarry.cache import async_cache as async_cache_module
 from quarry.config import QuarryConfig
-from quarry.integrations import model_usage
+from quarry.integrations import model_usage, rate_limiter
 from quarry.integrations.model_inference import ModelInferenceBackend
 from quarry.policy import compile_policy
 from quarry.safety import timer
@@ -566,6 +568,77 @@ async def test_batch_deadline_replacement_preserves_completed_item_telemetry(
 
 
 async def test_a_batch_deadline_raises_when_timeouts_are_configured_to_fail(
+    tmp_path, monkeypatch
+) -> None:
+    config, backend, adapter, _ = _runtime(tmp_path, fail_on_timeout=True)
+    policy = compile_policy(_SLOW_GATE, runtime_config=config, model_inference_backend=backend)
+    host_loop = asyncio.get_running_loop()
+    start = 1024.0
+    now = start
+    budget = 0.2
+    pending_rule = None
+    second_cancelled = asyncio.Event()
+
+    def clock():
+        return now
+
+    class AdmittedAsyncio:
+        def __init__(self, *, rule=False):
+            self.rule = rule
+
+        def timeout(self, seconds):
+            nonlocal pending_rule
+            assert seconds == (start + budget) - start
+            native = asyncio.timeout(None)
+            if self.rule:
+                pending_rule = asyncio.get_running_loop(), native
+            return native
+
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+    async def score(_config, messages, *, timeout=None):
+        nonlocal now
+        adapter.calls += 1
+        if not any(message.get("content") == "slow" for message in messages):
+            return 0.8
+        deadline = timer.current_evaluation_deadline()
+        assert deadline is not None and pending_rule is not None
+        loop, native = pending_rule
+        # Expire the rule on its own loop only after the second request starts.
+        now = deadline.expires_at
+        loop.call_soon_threadsafe(native.reschedule, loop.time())
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            host_loop.call_soon_threadsafe(second_cancelled.set)
+            raise
+
+    monkeypatch.setattr(timer, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(model_usage, "monotonic", clock)
+    monkeypatch.setattr(rate_limiter, "monotonic", clock)
+    monkeypatch.setattr(scanner_module, "asyncio", AdmittedAsyncio(rule=True))
+    monkeypatch.setattr(model_usage, "asyncio", AdmittedAsyncio())
+    monkeypatch.setattr(async_cache_module, "asyncio", AdmittedAsyncio())
+    monkeypatch.setattr(adapter, "score", score)
+
+    with pytest.raises(QuarryTimeoutError, match="Policy batch deadline exceeded") as exc_info:
+        await asyncio.wait_for(
+            policy.scan_many_async([_user("fast"), _user("slow")], deadline_seconds=budget),
+            timeout=10,
+        )
+
+    aggregate = exc_info.value.scan_result
+    await asyncio.wait_for(second_cancelled.wait(), timeout=5)
+    assert pending_rule[1].expired()
+    assert adapter.calls == aggregate.model_usage["calls"] == 2
+    assert aggregate.model_usage["records"] == [
+        {"model": "judge", "operation": "score", "calls": 2}
+    ]
+    assert aggregate.rule_timings["Batch"] >= 0.0
+
+
+async def test_a_batch_deadline_raises_after_an_admitted_adapter_completes(
     tmp_path, monkeypatch
 ) -> None:
     config, backend, adapter, _ = _runtime(tmp_path, fail_on_timeout=True)
