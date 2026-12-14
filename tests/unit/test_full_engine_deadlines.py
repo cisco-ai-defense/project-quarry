@@ -9,6 +9,7 @@ import asyncio
 import math
 import threading
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -79,18 +80,15 @@ def test_preflight_timeouts_preserve_zero_call_telemetry(monkeypatch, stage, api
 
 
 class _SlowAdapter:
-    """A configured provider fake with an input-specific delay."""
+    """A configured provider fake with a fixed delay."""
 
-    def __init__(self, delay: float, *, fast_delay: float | None = None):
+    def __init__(self, delay: float):
         self.delay = delay
-        self.fast_delay = fast_delay
         self.calls = 0
 
-    async def classify_messages(self, _config, messages, _tools, *, timeout=None):
+    async def classify_messages(self, _config, _messages, _tools, *, timeout=None):
         self.calls += 1
-        content = messages[0]["content"]
-        delay = self.fast_delay if "fast" in content and self.fast_delay is not None else self.delay
-        await asyncio.sleep(delay)
+        await asyncio.sleep(self.delay)
         return classification(0.02, 0.98)
 
 
@@ -206,7 +204,20 @@ def test_slow_model_work_is_bounded_by_rule_and_scan_deadlines(
     [(120.0, 60.0), (60.0, None)],
     ids=["scan-deadline", "rule-deadline"],
 )
-def test_deadline_caps_model_request_timeout(tmp_path, rule_timeout, deadline_seconds) -> None:
+def test_deadline_caps_model_request_timeout(
+    tmp_path, rule_timeout, deadline_seconds, monkeypatch
+) -> None:
+    # The runtime represents deadlines as absolute floats. At this clock origin
+    # subtracting the clock from a 60-second deadline rounds slightly above 60.
+    clock_start = math.nextafter(500.1, math.inf)
+
+    def clock():
+        return clock_start
+
+    monkeypatch.setattr(timer, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(model_usage, "monotonic", clock)
+    monkeypatch.setattr(rate_limiter, "monotonic", clock)
+
     class TimeoutAdapter(_SlowAdapter):
         async def classify_messages(self, config, messages, tools, *, timeout=None):
             self.received_timeout = timeout
@@ -223,7 +234,8 @@ def test_deadline_caps_model_request_timeout(tmp_path, rule_timeout, deadline_se
 
     assert result.rule_matches == ["m"]
     assert adapter.calls == 1
-    assert adapter.received_timeout is not None and 0 < adapter.received_timeout <= 60.0
+    expected = (clock_start + 60.0) - clock_start
+    assert adapter.received_timeout == expected
 
 
 def test_a_local_rule_completes_while_a_model_rule_times_out(tmp_path) -> None:
@@ -241,24 +253,96 @@ def test_a_local_rule_completes_while_a_model_rule_times_out(tmp_path) -> None:
     assert result.timed_out_rules == ["m"]
 
 
-def test_concurrent_scans_have_isolated_timeouts(tmp_path) -> None:
-    scanner = _scanner(
-        tmp_path,
-        _MODEL_RULE,
-        adapter=_SlowAdapter(1.0, fast_delay=0.01),
-        limits=SafetyLimits(rule_timeout=0.3),
-    )
+def test_concurrent_scans_have_isolated_timeouts(tmp_path, monkeypatch) -> None:
+    budget = 0.3
+    start = 1024.0
+    scan_name = ContextVar("timeout_test_scan", default=None)
+    times = {"slow": start, "fast": start}
+    rule_timers = {}
+
+    def clock():
+        return times.get(scan_name.get(), start)
+
+    class ControlledAsyncio:
+        def __init__(self, *, rule=False):
+            self.rule = rule
+
+        def timeout(self, seconds):
+            assert seconds == (start + budget) - start
+            native = asyncio.timeout(None)
+            if self.rule:
+                rule_timers[scan_name.get()] = (
+                    asyncio.get_running_loop(),
+                    native,
+                    timer.current_evaluation_deadline(),
+                )
+            return native
+
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+    # Keep all three budgets finite while excluding real admission latency.
+    monkeypatch.setattr(timer, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(model_usage, "monotonic", clock)
+    monkeypatch.setattr(rate_limiter, "monotonic", clock)
+    monkeypatch.setattr(scanner_module, "asyncio", ControlledAsyncio(rule=True))
+    monkeypatch.setattr(model_usage, "asyncio", ControlledAsyncio())
+    monkeypatch.setattr(async_cache_module, "asyncio", ControlledAsyncio())
 
     async def run_both():
-        return await asyncio.gather(
-            scanner.scan_data_async({"messages": [{"role": "user", "content": "attack slow"}]}),
-            scanner.scan_data_async({"messages": [{"role": "user", "content": "attack fast"}]}),
+        host_loop = asyncio.get_running_loop()
+        both_admitted, release_fast, slow_closed = (asyncio.Event() for _ in range(3))
+        admitted = set()
+
+        class Admitted(_SlowAdapter):
+            async def classify_messages(self, _config, messages, _tools, *, timeout=None):
+                assert asyncio.get_running_loop() is host_loop
+                name = messages[0]["content"].split()[-1]
+                assert name == scan_name.get() and name not in admitted
+                assert timeout == (start + budget) - start
+                admitted.add(name)
+                if admitted == {"slow", "fast"}:
+                    both_admitted.set()
+                if name == "slow":
+                    try:
+                        await asyncio.Future()
+                    finally:
+                        slow_closed.set()
+                await release_fast.wait()
+                return classification(0.02, 0.98)
+
+        scanner = _scanner(
+            tmp_path, _MODEL_RULE, adapter=Admitted(0), limits=SafetyLimits(rule_timeout=budget)
         )
+
+        async def scan(name):
+            token = scan_name.set(name)
+            try:
+                return await scanner.scan_data_async(
+                    {"messages": [{"role": "user", "content": f"attack {name}"}]}
+                )
+            finally:
+                scan_name.reset(token)
+
+        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+            slow = tasks.create_task(scan("slow"))
+            fast = tasks.create_task(scan("fast"))
+            await both_admitted.wait()
+            loop, native, deadline = rule_timers["slow"]
+            assert deadline is not None and loop is not host_loop
+            times["slow"] = deadline.expires_at
+            loop.call_soon_threadsafe(native.reschedule, loop.time())
+            await slow
+            assert native.expired() and slow_closed.is_set() and not fast.done()
+            release_fast.set()
+        assert not rule_timers["fast"][1].expired()
+        return slow.result(), fast.result()
 
     slow, fast = asyncio.run(run_both())
 
     assert (slow.rule_matches, slow.timed_out_rules) == ([], ["m"])
     assert (fast.rule_matches, fast.timed_out_rules) == (["m"], None)
+    assert slow.model_usage["calls"] == fast.model_usage["calls"] == 1
 
 
 @pytest.mark.parametrize("api", ["sync", "async"])
