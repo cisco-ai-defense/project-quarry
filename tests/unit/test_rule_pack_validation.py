@@ -33,7 +33,7 @@ _REQUIRED_METADATA = {
     "description": "Detect an example marker.",
     "author": "Quarry contributors",
     "revision": "0",
-    "requires_quarry": ">=0.1.0,<0.2.0",
+    "requires_quarry": ">=0.1.0",
 }
 
 
