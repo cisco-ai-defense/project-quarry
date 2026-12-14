@@ -18,9 +18,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
+from quarry.integrations.request_limits import raise_if_owned_evaluation_expired
 from quarry.safety.timer import raise_if_evaluation_expired
 from quarry.types.adapter_transforms import TransformResult, TransformRun
 from quarry.types.exceptions import ModelError
@@ -39,10 +41,10 @@ def transform_error(name: str, code: str, reason: str) -> ModelError:
     return ModelError(f"Transform {name!r}: {reason}", {"code": code, "transform": name})
 
 
-def _unicode(text: str) -> None:
+def _unicode(text: str, checkpoint: Callable[[], None] = raise_if_evaluation_expired) -> None:
     for index, character in enumerate(text):
         if index % 256 == 0:
-            raise_if_evaluation_expired()
+            checkpoint()
         if 0xD800 <= ord(character) <= 0xDFFF:
             raise ValueError("text must contain valid Unicode")
 
@@ -121,7 +123,7 @@ def keep_transform(raw: object, unit: dict, name: str) -> KeptTransform:
 
 
 def _keep_transform(raw: object, unit: dict) -> KeptTransform:
-    raise_if_evaluation_expired()
+    raise_if_owned_evaluation_expired()
     source = unit.get("text") if unit["type"] == "text" else None
     if type(raw) is str:
         text = raw
@@ -145,7 +147,7 @@ def _keep_transform(raw: object, unit: dict) -> KeptTransform:
         len(source) * MAX_TRANSFORM_EXPANSION_RATIO + MAX_TRANSFORM_INSERTED_CHARACTERS
     ):
         raise ValueError("transform output exceeds its expansion limit")
-    _unicode(text)
+    _unicode(text, raise_if_owned_evaluation_expired)
     if type(runs) is not tuple or len(runs) > MAX_TRANSFORM_MAPPING_SEGMENTS:
         raise ValueError("transform runs must be a bounded tuple")
     cursor = 0
@@ -154,7 +156,7 @@ def _keep_transform(raw: object, unit: dict) -> KeptTransform:
     checked: list[TransformRun] = []
     for index, run in enumerate(runs):
         if index % 256 == 0:
-            raise_if_evaluation_expired()
+            raise_if_owned_evaluation_expired()
         if type(run) is not TransformRun:
             raise TypeError("transform runs must be TransformRun values")
         if type(run.start) is not int or type(run.end) is not int:
@@ -186,7 +188,7 @@ def _keep_transform(raw: object, unit: dict) -> KeptTransform:
         cursor = run.end
     if cursor != len(text):
         raise ValueError("transform runs must cover all output text")
-    raise_if_evaluation_expired()
+    raise_if_owned_evaluation_expired()
     return KeptTransform("".join(inserted), tuple(checked), tuple(copied))
 
 
