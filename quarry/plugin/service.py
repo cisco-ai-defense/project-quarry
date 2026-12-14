@@ -35,6 +35,7 @@ from dataclasses import replace
 from importlib import resources
 from pathlib import Path
 from time import monotonic
+from types import MappingProxyType
 from typing import Any, Literal
 
 import yaml
@@ -355,7 +356,15 @@ def _brief_report(report: dict[str, Any], *, visualize: bool) -> dict[str, Any]:
 class QuarryPlugin:
     """Implement the five read-only Quarry tools against one installed Quarry version."""
 
-    def __init__(self, runtime_config: QuarryConfig | None = None):
+    def __init__(
+        self,
+        runtime_config: QuarryConfig | None = None,
+        *,
+        model_adapters: Mapping[str, Any] | None = None,
+    ):
+        self._model_adapters = (
+            None if model_adapters is None else MappingProxyType(dict(model_adapters))
+        )
         self._runtime_config = runtime_config
         # Use one unpredictable key for this server's tree IDs and policy evidence. A scan
         # must name the same tree returned by quarry_decision_tree for this server instance.
@@ -918,11 +927,15 @@ class QuarryPlugin:
             config = self._rule_config(rule_text, config_version)
             # A batch reports every timeout per conversation, with its partial result, so the
             # re-raise that fail_on_timeout selects is turned off, as for QuarryGuard.
+            adapter_kwargs: dict[str, Any] = (
+                {"model_adapters": self._model_adapters} if self._model_adapters is not None else {}
+            )
             scanner = DSLScanner(
                 config,
                 llm_rate_limiter=self._rate_limiter,
                 limits=replace(config.get_safety_limits(), fail_on_timeout=False),
                 _allow_parameters=True,
+                **adapter_kwargs,
             )
             requirements = scanner.resource_requirements
             validation_warnings = []
