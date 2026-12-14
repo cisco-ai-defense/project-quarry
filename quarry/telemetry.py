@@ -47,6 +47,7 @@ _PUBLIC_OPERATIONS: Final[dict[str, ModelOperation]] = {
     "tokenize": "input_tokens",
     "transform": "transform",
     "external_spans": "spans",
+    "candidate_batch": "spans",
 }
 
 
