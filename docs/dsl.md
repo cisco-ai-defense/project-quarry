@@ -55,6 +55,10 @@ Each use of an inlined alias counts toward the compile-work budget and the
 100,000-condition-node alias expansion limit.
 Recompile saved policies from their rule source after this compiler-version change.
 
+Compiled-policy format 12 retains declared resource and named-check requirements when constant
+folding removes an expression. Reload validates the same model configuration and capabilities as
+source compilation. It skips model dispatch when the expression is unreachable at runtime.
+
 Rendered conditions preserve operator precedence, nested alias groups, Unicode scalar values,
 regex spelling, comprehensions and public span/extraction syntax. The compiler and plugin use
 the same grammar-faithful labels. Pattern blocks omit parentheses that their grammar cannot
@@ -68,6 +72,8 @@ constant-folded branch. Pass it to a condition-producing operation or compare a 
 For a trailing value absorbed into an `any ... where ...` or `all ... where ...` body, the
 compiler gives bounded guidance on where to add parentheses. These diagnostics respect local
 shadowing and analyze shared expression graphs within fixed work and depth bounds.
+
+Compiler 31 adds Unicode literal boundaries and named host checks.
 
 ```text
 rule "Repeated shell requests"

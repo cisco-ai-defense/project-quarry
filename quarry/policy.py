@@ -32,6 +32,7 @@ from quarry.async_runtime import run_engine, run_sync
 from quarry.config import QuarryConfig
 from quarry.decision_report import conversation_sha256, explores, scanner_digests, tree_report
 from quarry.engine.contracts import CompiledRuleArtifact
+from quarry.engine.pattern_checks import PatternCheck
 from quarry.input_registry import InputRegistry
 from quarry.inputs import InputAdapter, adapter_fingerprints
 from quarry.integrations.message_ranges import gather_split_tasks
@@ -736,6 +737,7 @@ def compile_policy(
     llm_rate_limiter=None,
     evidence_key: bytes | None = None,
     input_adapters: Mapping[str, InputAdapter] | None = None,
+    pattern_checks: Mapping[str, PatternCheck] | None = None,
 ) -> CompiledPolicy:
     """Compile a reusable policy for one rule and bind its policy parameters.
 
@@ -758,6 +760,9 @@ def compile_policy(
         )
     if entry_rule is not None and not isinstance(entry_rule, str):
         raise ValueError(f"No compiled entry rule named {entry_rule!r}")
+    pattern_options: dict[str, Any] = (
+        {"pattern_checks": pattern_checks} if pattern_checks is not None else {}
+    )
     scanner = DSLScanner(
         config,
         model_inference_backend=model_inference_backend,
@@ -765,6 +770,7 @@ def compile_policy(
         input_adapters=input_adapters,
         _allow_parameters=True,
         _entry_rule=entry_rule,
+        **pattern_options,
     )
     return CompiledPolicy._from_scanner(
         scanner,

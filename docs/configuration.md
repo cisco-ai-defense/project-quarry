@@ -380,10 +380,11 @@ resolution, models use the same strict validation and immutable runtime represen
 written-out aliases.
 
 Prepared policies bind registered transforms to their complete reviewed definition. Quarry uses
-`compiler-24` and compiled-policy format 11. Recompile earlier artifacts from their rule source.
-Format 11 retains source-declared resources even when constant folding removes their expressions.
-The compiler retains occurrence-specific message selection and binds decoded tool arguments to
-the rule that reads them.
+`compiler-31` and compiled-policy format 12. Recompile earlier artifacts from their rule source.
+Format 12 retains source-declared resources and named pattern checks when constant folding removes
+their expressions. Reload checks model fingerprints, operation capabilities and transform
+definitions before provider dispatch. The compiler retains occurrence-specific message selection
+and binds decoded tool arguments to the rule that reads them.
 
 Adapter diagnostics omit host exception messages and arbitrary exception details. Known retry
 and refusal codes are retained so model accounting and recovery still apply.

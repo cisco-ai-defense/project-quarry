@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import islice
 from typing import Any
@@ -258,6 +258,29 @@ class RegexCache:
 
         compiled = self._compiled_for_match(pattern, flags)
         return (m.span() for m in compiled.finditer(str(text)))
+
+    def iter_accepted_literal_spans(
+        self, literal: str, text: str, accept: Callable[[int, int], bool]
+    ) -> Iterator[tuple[int, int]]:
+        """Advance one character after a rejected RE2 literal match."""
+        if not literal:
+            return
+        compiled = self._compiled_for_match(re.escape(literal), re.IGNORECASE)
+        # RE2's Python wrapper encodes the complete str for each search. Reuse a
+        # single encoding and convert successive start offsets in one pass.
+        data = text.encode()
+        offset = previous_start = start = 0
+        while match := compiled.search(data, offset):
+            byte_start, byte_stop = match.span()
+            start += len(data[previous_start:byte_start].decode())
+            previous_start = byte_start
+            # RE2 case folding matches one code point per literal character.
+            stop = start + len(literal)
+            if accept(start, stop):
+                yield start, stop
+                offset = byte_stop
+            else:
+                offset = byte_start + len(text[start].encode())
 
 
 regex_cache = RegexCache()

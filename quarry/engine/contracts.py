@@ -64,7 +64,8 @@ if TYPE_CHECKING:
 # the child plans for computed conditions.
 # Compiler-25 binds trim expressions to consuming model operation budgets.
 # Compiler-26 adds message-owned calls, scoped aggregates, and their graph checks.
-COMPILER_VERSION = "compiler-26"
+# Compiler-31 adds named checks and Unicode word boundaries. Format 12 carries check names.
+COMPILER_VERSION = "compiler-31"
 
 MAX_COMPUTED_CONDITIONS = 256
 MAX_COMPUTED_CONDITION_DEPTH = 16
@@ -253,6 +254,7 @@ class CompiledRuleArtifact:
     # A public rule call compiles its condition as a nested rule over selected messages.
     split_checks: dict[str, CompiledRuleArtifact] = field(default_factory=dict)
     declared_resources: dict[str, frozenset] = field(default_factory=dict)
+    declared_pattern_checks: tuple[str, ...] = ()
     # A universal/absence claim must be explained over the original complete input.
     full_trace_proof: bool = False
     decision_tree: DecisionTree | None = None
