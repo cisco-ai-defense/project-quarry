@@ -1,0 +1,34 @@
+{"id": "S-B-34-defaults-no-chars", "match_work": {"kind": "allowance", "chars": 0}}
+{"id": "S-B-34-defaults-ten-chars", "match_work": {"kind": "allowance", "chars": 10}}
+{"id": "S-B-34-defaults-reach-cap", "match_work": {"kind": "allowance", "chars": 16777216}}
+{"id": "S-B-34-e-acute", "match_work": {"kind": "allowance", "chars": 1, "base_bytes": 0, "bytes_per_char": 2, "cap_bytes": 10}}
+{"id": "S-B-34-cap-zero", "match_work": {"kind": "allowance", "chars": 100, "cap_bytes": 0}}
+{"id": "S-B-34-cap-below-base", "match_work": {"kind": "allowance", "chars": 0, "base_bytes": 100, "bytes_per_char": 0, "cap_bytes": 50}}
+{"id": "S-B-34-multiply-saturates", "match_work": {"kind": "allowance", "chars": 4, "base_bytes": 0, "bytes_per_char": 9223372036854775808, "cap_bytes": 18446744073709551615}}
+{"id": "S-B-34-add-saturates", "match_work": {"kind": "allowance", "chars": 5, "base_bytes": 18446744073709551615, "bytes_per_char": 1, "cap_bytes": 18446744073709551615}}
+{"id": "S-B-33-exact-fill", "match_work": {"kind": "trace", "events": [["frame", null, 3], ["search", 10], ["search", 1]], "base_bytes": 10, "bytes_per_char": 0, "cap_bytes": 10}}
+{"id": "S-B-31-empty-search-costs-one", "match_work": {"kind": "trace", "events": [["search", 0], ["search", 0], ["search", 0]], "base_bytes": 2, "bytes_per_char": 0, "cap_bytes": 2}}
+{"id": "S-B-33-refusal-latches", "match_work": {"kind": "trace", "events": [["search", 3], ["search", 3], ["search", 1]], "base_bytes": 5, "bytes_per_char": 0, "cap_bytes": 5}}
+{"id": "S-B-33-later-frame-stays-latched", "match_work": {"kind": "trace", "events": [["frame", null, 2], ["search", 2], ["search", 1], ["frame", 1, 50], ["search", 1]], "base_bytes": 0, "bytes_per_char": 1, "cap_bytes": 100}}
+{"id": "S-B-34-frame-counts-once", "match_work": {"kind": "trace", "events": [["frame", null, 3], ["frame", null, 3], ["search", 4]], "base_bytes": 0, "bytes_per_char": 1, "cap_bytes": 100}}
+{"id": "S-B-34-new-frame-grows", "match_work": {"kind": "trace", "events": [["frame", null, 3], ["search", 3], ["frame", 1, 3], ["search", 3]], "base_bytes": 0, "bytes_per_char": 1, "cap_bytes": 100}}
+{"id": "S-B-34-search-before-frame", "match_work": {"kind": "trace", "events": [["search", 1], ["frame", null, 5], ["search", 1]], "base_bytes": 0, "bytes_per_char": 10, "cap_bytes": 100}}
+{"id": "S-B-35-zero-limit-no-search", "match_work": {"kind": "trace", "events": [["frame", null, 3]], "cap_bytes": 0}}
+{"id": "S-B-33-zero-limit-search", "match_work": {"kind": "trace", "events": [["frame", null, 3], ["search", 0]], "cap_bytes": 0}}
+{"id": "S-B-34-defaults-large-search", "match_work": {"kind": "trace", "events": [["frame", null, 1], ["search", 1000000]]}}
+{"id": "S-B-31-unbounded-reads-both", "match_work": {"kind": "scan", "text": "héllo", "cond": ["or", 0, 1], "answers": [["f"], ["t"]]}}
+{"id": "S-B-32-or-skips-decided", "match_work": {"kind": "scan", "text": "héllo", "cond": ["or", 0, 1], "answers": [["t"], ["t"]]}}
+{"id": "S-B-33-scan-exact-fill", "match_work": {"kind": "scan", "text": "héllo", "cond": ["and", 0, 1], "answers": [["t"], ["t"]], "base_bytes": 12, "bytes_per_char": 0, "cap_bytes": 12}}
+{"id": "S-B-33-second-search-cut", "match_work": {"kind": "scan", "text": "héllo", "cond": ["and", 0, 1], "answers": [["t"], ["t"]], "base_bytes": 6, "bytes_per_char": 0, "cap_bytes": 6}}
+{"id": "S-B-33-false-decides-before-cut", "match_work": {"kind": "scan", "text": "héllo", "cond": ["and", 0, 1], "answers": [["f"], ["t"]], "base_bytes": 6, "bytes_per_char": 0, "cap_bytes": 6}}
+{"id": "S-B-33-later-signature-reads-stop", "match_work": {"kind": "scan", "text": "héllo", "cond": ["or", 0, 1], "answers": [["t"], ["t"]], "cap_bytes": 0}}
+{"id": "S-B-33-settled-false-then-cut", "match_work": {"kind": "scan", "text": "héllo", "cond": ["or", 0, 1], "answers": [["f"], ["t"]], "base_bytes": 6, "bytes_per_char": 0, "cap_bytes": 6}}
+{"id": "S-B-34-allowance-from-chars", "match_work": {"kind": "scan", "text": "héllo", "cond": ["and", 0, 1], "answers": [["t"], ["t"]], "base_bytes": 0, "bytes_per_char": 2, "cap_bytes": 1000}}
+{"id": "S-B-34-scan-e-acute", "match_work": {"kind": "scan", "text": "é", "cond": ["or", 0, 1], "answers": [["f"], ["t"]], "base_bytes": 0, "bytes_per_char": 2, "cap_bytes": 10}}
+{"id": "S-B-33-not-keeps-stop", "match_work": {"kind": "scan", "text": "héllo", "cond": ["not", 0], "answers": [["t"]], "cap_bytes": 0}}
+{"id": "S-B-33-stop-under-false-and", "match_work": {"kind": "scan", "text": "héllo", "cond": ["and", 0, 1], "answers": [["t"], ["f"]], "base_bytes": 6, "bytes_per_char": 0, "cap_bytes": 6}}
+{"id": "S-B-32-nested-reads-in-order", "match_work": {"kind": "scan", "text": "héllo", "cond": ["or", ["and", 0, 1], 2], "answers": [["t"], ["f"], ["t"]], "base_bytes": 18, "bytes_per_char": 0, "cap_bytes": 18}}
+{"id": "S-B-32-nested-skips-decided", "match_work": {"kind": "scan", "text": "héllo", "cond": ["and", ["or", 0, 1], 2], "answers": [["t"], ["t"], ["f"]], "base_bytes": 12, "bytes_per_char": 0, "cap_bytes": 12}}
+{"id": "S-B-33-nested-cut", "match_work": {"kind": "scan", "text": "héllo", "cond": ["or", ["and", 0, 1], 2], "answers": [["t"], ["f"], ["t"]], "base_bytes": 12, "bytes_per_char": 0, "cap_bytes": 12}}
+{"id": "S-B-32-source-order-not-declaration", "match_work": {"kind": "scan", "text": "héllo", "cond": ["or", 1, 0], "answers": [["f"], ["t"]], "base_bytes": 6, "bytes_per_char": 0, "cap_bytes": 6}}
+{"id": "S-B-32-source-order-and", "match_work": {"kind": "scan", "text": "héllo", "cond": ["and", 1, 0], "answers": [["t"], ["f"]], "base_bytes": 6, "bytes_per_char": 0, "cap_bytes": 6}}

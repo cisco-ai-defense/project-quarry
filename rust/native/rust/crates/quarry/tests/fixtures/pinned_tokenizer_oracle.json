@@ -1,0 +1,183 @@
+[
+  {
+    "name": "char_tokenizer",
+    "cases": [
+      {
+        "text": "",
+        "repeat": 1,
+        "count": 0,
+        "ids": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "offsets": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "text": "Hello world",
+        "repeat": 1,
+        "count": 11,
+        "ids": "d04570cdf7fcb38e5004b530128e5d4acc926f11efca71ddc5abab0b164067a4",
+        "offsets": "2ef34db410a52bbdbb32fbd3ed0d1082811d542bf3d2bd1f60b16663955d601f"
+      },
+      {
+        "text": "two\r\nlines",
+        "repeat": 1,
+        "count": 10,
+        "ids": "90b4dec66d25c4263b404fd75616829d5d64af050debd8ac6e642842adaea8de",
+        "offsets": "c9ebdb784e59d67168f469d615391b72eea2b29db2c9e6b24cba68ca33a721e0"
+      },
+      {
+        "text": "é é 字 👩‍💻  ",
+        "repeat": 1,
+        "count": 12,
+        "ids": "f51514fea964c6c24666f012e1167ec75db0c944ba980277395bc815e21d2cbc",
+        "offsets": "350babe002c4488c0d32312691db701a7248bc9b16d9208ff0a23bab88fc47fb"
+      },
+      {
+        "text": "[UNK] <end_of_turn>",
+        "repeat": 1,
+        "count": 19,
+        "ids": "9e221ccb5e14bb4951bcadd8c2b0662e8076af94fb7f4532b8562923415f8e30",
+        "offsets": "8b5e2f188e72aefeb58a5ff440afbca26fd8b5e5c33ea7288923b1c6472eb732"
+      }
+    ]
+  },
+  {
+    "name": "word_tokenizer",
+    "cases": [
+      {
+        "text": "",
+        "repeat": 1,
+        "count": 0,
+        "ids": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "offsets": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "text": "Hello world",
+        "repeat": 1,
+        "count": 2,
+        "ids": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+        "offsets": "f0fa16076f7801fb18ef45cd4fa123b70b56d0a9b8eaf05d8b7ac6955333105d"
+      },
+      {
+        "text": "two\r\nlines",
+        "repeat": 1,
+        "count": 2,
+        "ids": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+        "offsets": "cd7b3512c369d03344a00548556c38a7da9f63aca136d25ca9e4e5d82b1c86ee"
+      },
+      {
+        "text": "é é 字 👩‍💻  ",
+        "repeat": 1,
+        "count": 5,
+        "ids": "de47c9b27eb8d300dbb5f2c353e632c393262cf06340c4fa7f1b40c4cbd36f90",
+        "offsets": "c2c9dd76e972270aa8d402a15d5036ee33752535e946c3d1a80d6e54886985f6"
+      },
+      {
+        "text": "[UNK] <end_of_turn>",
+        "repeat": 1,
+        "count": 2,
+        "ids": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+        "offsets": "531501f3bb3fa0dacac69d8920e803f5c467a6708c284d64d504976ab44e2186"
+      }
+    ]
+  },
+  {
+    "name": "word_call_tokenizer",
+    "cases": [
+      {
+        "text": "",
+        "repeat": 1,
+        "count": 0,
+        "ids": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "offsets": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "text": "Hello world",
+        "repeat": 1,
+        "count": 2,
+        "ids": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+        "offsets": "f0fa16076f7801fb18ef45cd4fa123b70b56d0a9b8eaf05d8b7ac6955333105d"
+      },
+      {
+        "text": "two\r\nlines",
+        "repeat": 1,
+        "count": 2,
+        "ids": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+        "offsets": "cd7b3512c369d03344a00548556c38a7da9f63aca136d25ca9e4e5d82b1c86ee"
+      },
+      {
+        "text": "é é 字 👩‍💻  ",
+        "repeat": 1,
+        "count": 5,
+        "ids": "de47c9b27eb8d300dbb5f2c353e632c393262cf06340c4fa7f1b40c4cbd36f90",
+        "offsets": "c2c9dd76e972270aa8d402a15d5036ee33752535e946c3d1a80d6e54886985f6"
+      },
+      {
+        "text": "[UNK] <end_of_turn>",
+        "repeat": 1,
+        "count": 2,
+        "ids": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+        "offsets": "531501f3bb3fa0dacac69d8920e803f5c467a6708c284d64d504976ab44e2186"
+      }
+    ]
+  },
+  {
+    "name": "flat_bpe_tokenizer",
+    "cases": [
+      {
+        "text": "",
+        "repeat": 1,
+        "count": 0,
+        "ids": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "offsets": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "text": "Hello world",
+        "repeat": 1,
+        "count": 11,
+        "ids": "083c5a8d5c2c44e62f2eb44ec49fb32958ec4698dc4f1ce8e8fd317636cff767",
+        "offsets": "2ef34db410a52bbdbb32fbd3ed0d1082811d542bf3d2bd1f60b16663955d601f"
+      },
+      {
+        "text": "two\r\nlines",
+        "repeat": 1,
+        "count": 10,
+        "ids": "641cabe60898d2187fffc5c47e82a694a1f702527c9e12b0610862c5d4e3e8eb",
+        "offsets": "c9ebdb784e59d67168f469d615391b72eea2b29db2c9e6b24cba68ca33a721e0"
+      },
+      {
+        "text": "é é 字 👩‍💻  ",
+        "repeat": 1,
+        "count": 25,
+        "ids": "13a8755283b1b4a481c1c5a392266c547a3db1a707e83a6cdbdeee48790d7c8b",
+        "offsets": "b0a68e49f05328ebaec8e1797029ea49e4fb401286d6cac278d60d2842378922"
+      },
+      {
+        "text": "[UNK] <end_of_turn>",
+        "repeat": 1,
+        "count": 19,
+        "ids": "b1f8b5e436a5c56ce3414e02f7ba581d3168e20235e43ae22d25da8489b432a6",
+        "offsets": "8b5e2f188e72aefeb58a5ff440afbca26fd8b5e5c33ea7288923b1c6472eb732"
+      },
+      {
+        "text": "aé b👩\t 字 ",
+        "repeat": 400,
+        "count": 5200,
+        "ids": "920d2e4e072f55191e2684e9d073facd562cdc552ba0aa169f6841dd20adbf80",
+        "offsets": "1bd6dafb48ff4ee6be7acc7cfc0d8d314848d2532c771f58d7caf755514d2965"
+      },
+      {
+        "text": "ab [MARK] é  ",
+        "repeat": 400,
+        "count": 3600,
+        "ids": "c707dfd144c5d4eff49fc331b8c4eb8188ca7f267fdd37d05e6f1a003da5d017",
+        "offsets": "6b4bb8546bbb910acab62f6e47cc78286a969451eec0bab6235cc20c21cb1fd3"
+      },
+      {
+        "text": "abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b abbaba b é [MARK]👩‍💻 ",
+        "repeat": 30,
+        "count": 6930,
+        "ids": "562980f5f6d4f6db32067cbc2ce973fcd96c84bbc886db26ff4f60b6c350b96e",
+        "offsets": "4058dda2618ff067e071199891964506631eb6d28e43c05eecf18595e90a683f"
+      }
+    ]
+  }
+]

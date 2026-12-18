@@ -1,0 +1,63 @@
+# Copyright 2026 Cisco Systems, Inc. and its affiliates
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+rate_limits:
+  default: {requests_per_minute: 60, max_concurrent: 5}
+schedule:
+  mode: balanced
+  window: 5
+  balanced_cutoff_ms: 50
+  costs:
+    finder_pass_rate: 0.001
+    default_cpu_ms: 0.5
+    default_model_ms: 4000
+    operations:
+      model.score: 4000
+      model.classify: 300
+      model.complete: 8000
+      model.spans: 530
+      tokens.local: 100
+      tokens.remote: 200
+      finder.native: 3.1
+limits:
+  rule_timeout_seconds: 60
+  explore_timeout_seconds: 5
+  max_total_bytes: 50000000
+  max_nesting_depth: 100
+  max_comprehension_items: 10000
+  max_model_calls: 256
+  enforce: true
+match_work: {base_bytes: 1048576, bytes_per_char: 65536, cap_bytes: 1099511627776}
+cache: {ttl_seconds: 43200, max_entries: 100000, max_bytes: 536870912}
+timing:
+  signal_interval_seconds: 0.025
+  wait_slice_seconds: 0.010
+  verification_timeout_seconds: 20
+  verification_default_seconds: 0.25
+transport:
+  auth_metadata_timeout_seconds: 10
+  auth_token_timeout_seconds: 30
+  http_pool_idle_seconds: 90
+  bedrock_stream_idle_seconds: 600
+  default_completion_tokens: 4096
+retries:
+  default:
+    max_attempts: 3
+    min_delay_seconds: 0.25
+    max_delay_seconds: 2
+    budget_window_seconds: 10
+    budget_min_per_second: 1
+    budget_retry_ratio: 0.2

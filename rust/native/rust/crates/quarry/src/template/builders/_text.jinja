@@ -1,0 +1,6 @@
+{#- A message's text as Quarry's Message.content reads it: a text content, or its text parts joined. -#}
+{%- macro text(m) -%}
+{%- if m.content is string -%}{{ m.content }}
+{%- elif m.content -%}{%- for p in m.content if p.type == "text" -%}{{ p.text or "" }}{%- endfor -%}
+{%- endif -%}
+{%- endmacro -%}

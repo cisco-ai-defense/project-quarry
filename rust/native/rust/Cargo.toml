@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/quarry",
+    "crates/quarry-pii",
+    "crates/quarry-retry",
+    "crates/quarry-cli",
+]
+
+[workspace.package]
+version = "0.3.0-alpha.1"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/cisco-ai-defense/project-quarry"
+publish = false
+
+[workspace.dependencies]
+quarry = { path = "crates/quarry" }
+quarry-pii = { path = "crates/quarry-pii" }
+quarry-retry = { path = "crates/quarry-retry" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "~1.53.3", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+# Keep file and line information in backtraces with smaller debug builds.
+[profile.dev]
+debug = "line-tables-only"
+
+# The differential replay compiles thousands of generated Unicode patterns.
+# Optimize their compilers while keeping Quarry's own test code in debug mode.
+[profile.test.package.regex-automata]
+opt-level = 2
+
+[profile.test.package.regex-syntax]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

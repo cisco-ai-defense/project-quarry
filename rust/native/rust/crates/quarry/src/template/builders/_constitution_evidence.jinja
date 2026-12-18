@@ -1,0 +1,16 @@
+{#- The evidence messages of the constitution builder, one user message of parts per message (S-E-31): what a split measures each message as (S-E-44). -#}
+{%- set vtag = "CONVERSATION-" ~ boundary -%}{%- set ctag = "CONSTITUTION-" ~ boundary -%}
+{%- set fences = ["<" ~ ctag ~ ">", "</" ~ ctag ~ ">", "<" ~ vtag ~ ">", "</" ~ vtag ~ ">"] -%}
+{%- for m in messages -%}
+{{- msg("user", parts=true) -}}
+{%- set extra = m|omit("role", "content") -%}
+{%- set parts = [{"type": "text", "text": {"original_role": m.role}|tojson(true)}] -%}
+{%- if m.content is string -%}{%- set parts = parts + [{"type": "text", "text": m.content}] -%}
+{%- elif m.content is sequence and m.content is not mapping -%}{%- set parts = parts + m.content|inline_parts -%}
+{%- elif m.content is not none -%}{%- set parts = parts + [{"type": "text", "text": m.content|tojson(true)}] -%}
+{%- endif -%}
+{%- if extra -%}{%- set parts = parts + [{"type": "text", "text": extra|tojson(true)}] -%}{%- endif -%}
+{%- for p in parts|fenced_parts(fences) -%}
+{%- if p.type == "text" and p.text is string -%}{{ text_part(p) }}{{ p.text }}{%- else -%}{{ part(p) }}{%- endif -%}
+{%- endfor -%}
+{%- endfor -%}

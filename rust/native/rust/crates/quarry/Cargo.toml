@@ -1,0 +1,98 @@
+[package]
+name = "quarry"
+description = "The Quarry engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+quarry-retry.workspace = true
+serde.workspace = true
+# Floats read back exactly as written: an archive's canonical-form check re-encodes what it
+# reads (S-F-38).
+serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
+ahash = "=0.8.15"
+aho-corasick = "=1.1.5"
+memchr = "2.8.0"
+quarry-pii.workspace = true
+quick_cache = { version = "0.7.0", default-features = false }
+rayon = "1.12.0"
+regex = "=1.13.2"
+regex-automata = "=0.4.19"
+regex-syntax = "=0.8.12"
+# Python 3.13's Unicode 15.1 names and aliases, with case-insensitive exact spelling.
+unicode_names2 = "=1.2.2"
+sha2 = { version = "0.11.3", default-features = false }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "net", "io-util", "process"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+zmij = "1.0.23"
+indexmap = "2.14.2"
+smallvec = "1.16.6"
+itoa = "1.0.19"
+# A lock-free link between process generations (foundation/process.rs).
+once_cell = "1.21.4"
+yoke = { version = "0.8.4", default-features = false, features = ["alloc"] }
+jiff = { version = "=0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+minijinja = { version = "=3.1.0", default-features = false, features = ["builtins", "macros", "loop_controls", "preserve_order", "adjacent_loop_items", "std_collections", "serde", "debug", "multi_template", "unstable_machinery"] }
+minijinja-contrib = { version = "=3.1.0", default-features = false, features = ["pycompat"] }
+saphyr-parser = "=0.4.1"
+tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
+# Provider calls use a shared reqwest client, rustls and platform certificate roots.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2"] }
+percent-encoding = "2.3.2"
+opentelemetry = { version = "=0.32.0", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "=0.32.0", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "=0.32.0", default-features = false, features = ["trace", "http-proto"] }
+opentelemetry-http = { version = "=0.32.0", default-features = false }
+opentelemetry-proto = { version = "=0.32.0", default-features = false, features = ["gen-tonic-messages", "trace"] }
+prost = { version = "=0.14.3", default-features = false }
+async-trait = "=0.1.89"
+getrandom = "=0.4.3"
+rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12"] }
+rustls-graviola = "0.4.0"
+# 0.4.4 or later for `graviola::util::is_cpu_supported` (S-H-38); its RSA signs Google
+# service-account assertions (providers::auth::google).
+graviola = "0.4.5"
+rustls-platform-verifier = "0.7.1"
+base64 = "0.23.1"
+caseless = "0.2.2"
+bytes = "1.12.1"
+brotli = "9.1.3"
+http = "1.5.0"
+# Bedrock Converse through the AWS SDK for Rust, over the shared client (the `aws` feature).
+aws-credential-types = { version = "1.3.1", optional = true }
+aws-config = { version = "1.13.4", default-features = false, features = ["rt-tokio", "credentials-process", "sso"], optional = true }
+aws-runtime = { version = "1.10.4", optional = true }
+aws-sdk-dynamodb = { version = "1.141.0", default-features = false, features = ["rt-tokio"], optional = true }
+aws-sdk-bedrockruntime = { version = "1.158.0", default-features = false, features = ["rt-tokio"], optional = true }
+aws-smithy-runtime-api = { version = "1.22.1", features = ["client", "http-1x"], optional = true }
+aws-smithy-types = { version = "1.9.5", features = ["http-body-1-x"], optional = true }
+aws-types = { version = "1.7.0", optional = true }
+
+# The thread CPU clock for scan telemetry (foundation::clock), without unsafe code here.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["std", "time", "termios"] }
+
+[target.'cfg(windows)'.dependencies]
+winsafe = { version = "=0.0.29", features = ["kernel"] }
+
+[features]
+# The `bedrock` adapter (Bedrock Converse through the AWS SDK for Rust).
+default = ["aws"]
+aws = ["dep:aws-credential-types", "dep:aws-config", "dep:aws-runtime", "dep:aws-sdk-bedrockruntime", "dep:aws-sdk-dynamodb", "dep:aws-smithy-runtime-api", "dep:aws-smithy-types", "dep:aws-types"]
+# The fake provider (`engine::fake`), for tests, examples and the oracle runner;
+# never part of a production build.
+fakes = []
+
+[dev-dependencies]
+libc = "0.2.191"
+tokio = { workspace = true, features = ["test-util"] }
+# The statics guard parses the source (tests/statics_guard.rs).
+syn = { version = "2.0.119", default-features = false, features = ["full", "parsing", "visit"] }
+# The crate's own tests and examples use the fakes.
+quarry = { path = ".", features = ["fakes"] }
+
+[lints]
+workspace = true

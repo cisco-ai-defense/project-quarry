@@ -1,0 +1,2 @@
+{#- A window cut's input without a builder: orjson.dumps(message, OPT_SORT_KEYS) of each, in a JSON array, each message's text marked as escaped (S-E-35). -#}
+[{%- for m in messages -%}{%- if not loop.first -%},{%- endif -%}{{ m|orjson_mapped(loop.index0) }}{%- endfor -%}]
