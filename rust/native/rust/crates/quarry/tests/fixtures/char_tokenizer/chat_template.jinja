@@ -1,0 +1,1 @@
+{% for m in messages %}{% if m.content is string %}{{ m.content }}{% else %}{% for p in m.content or [] %}{% if p.type == "text" %}{{ p.text }}{% endif %}{% endfor %}{% endif %}{% endfor %}{% for t in tools or [] %}.{% endfor %}

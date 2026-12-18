@@ -1,0 +1,23 @@
+{
+  "format": "native-frontend-resource-provenance-v1",
+  "generation_only": true,
+  "runtime_python_required": false,
+  "lark_version": "1.3.1",
+  "lark_license_file": "LICENSE.lark",
+  "lark_license_sha256": "2eee60f52d4e11357bf89e72b034d050e285e47fda1361e5662fb322ee27d771",
+  "resources": [
+    {
+      "file": "grammar.json",
+      "sha256": "675194a31ef387fbe79db1837ae9c6d55cde4519930206b960fb44c001815440",
+      "bytes": 957484
+    },
+    {
+      "file": "terminal-policy.json",
+      "sha256": "2942ff895c0709ca636efcb35fe20facdc336ba02e65d82e9ecb4e8109ca336d",
+      "bytes": 54984
+    }
+  ],
+  "dsl_grammar_sha256": "66cd0186713d573f3e76b3ba3f8b464eb685d0c26179da2b11f43b7a8437f366",
+  "structural_export_format": "reviewed-lark-structural-export/v1",
+  "generation_note": "grammar.json contains the generated Lark inventory for the Quarry DSL. terminal-policy.json records the lexer policy for that inventory. The Rust parser embeds both resources and does not execute Python."
+}
