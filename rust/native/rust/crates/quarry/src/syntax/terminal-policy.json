@@ -1,0 +1,1463 @@
+{
+  "claim": "Reviews the structural export the Rust front end reads: every terminal's recognizer, the contextual scanner and Unless order, and the tree projections.",
+  "contextual_policy": {
+    "callback_lexer_ids": [
+      "0ecd337d367ac81f0653301a2aff25e8231358768871f5c44c9adbca9d26bfbb",
+      "148d0f3b0f10d478b7df0ad1edd416a9e2571619d3d2c0f6ac88d1a3e053c9c0",
+      "1685feabe1beaa90b925e6b3020a549e25af8a526bf61c9e3d02f1eb16ed0f7d",
+      "2a63d235087c858d46acd1f2b1e63cae577e6d7af21735c9e6a14bf6b4b1fc3e",
+      "2f72b97adce109563401c7e8bce68a396a75ce0db37a2ddcde878b5b560c8840",
+      "4672818bd5103b14747f167f25350a6717c8b9d9f9926e4505118e3594e1bfd6",
+      "4bf29d8ee10cde9fd6a17491c60276cdbac17c03813c77db20be90eaa9484463",
+      "4ff18f5beb62b152de0c0e27d0fa015551f40797c8b23450c02b0515cfca179e",
+      "62e14ac30aa866ce41ce24f231e5afaa7658cebbaabea565a5cc038c1dddf920",
+      "88eda501e60c93be784af52684b1553d5c9b680544ecc0d1e2aae0f31baf5907",
+      "b424c3a33d2da00a196d50bf954aff796f7596453e640a824589f111cd2eaaa4",
+      "c57bcc9b133c2d56ea52e626cc26af75cb08bee090fc5f1c6f527e6debfa1111",
+      "c99671d7c03180d413686b4e23b66f2e5d4525b78d3fffd02c665ae4e6cd6069",
+      "cb62df92f4dfede5f4f120d0aacb3fc1418c90d08e973d9483fd5901e23baec6",
+      "cfa7f74aaa41b74ea4cdae2cef396591e48835135012cfb5b1af80a298b49634",
+      "d9609ba13a8e2114d485effa2cfced445e729f6385d5854b5fbcfabea2e86350",
+      "e58d8123470956c1ddcfc2bda072029b7edf4f21cdb0d8ba3868b4d1d226bc6d",
+      "f0d60aacd0033f7ac73384a90702174cf5b4fa3d002b8786f5494bf417ee1ca6",
+      "f58f23658121511f0e625acdf80dcad0fbd3bc4128d1d77b927c0bf45e1af636"
+    ],
+    "callback_terminal_names": [
+      "IDENTIFIER",
+      "PARAM_NAME",
+      "PATTERN_OPERATOR",
+      "VAR_NAME"
+    ],
+    "id": "inventory-contextual-first/v1",
+    "ignore": "Respect exactly the per-record ignore_types/newline_types and original-source line counting. Lookaheads do not consume suffix whitespace. No pre-stripping, Unicode-whitespace broadening or newline normalization.",
+    "lexer_count": 76,
+    "lexers_with_unless_callbacks": 19,
+    "ordering_source": "record.ordered_terminals preserves BasicLexer sorting by descending priority, descending theoretical max_width, descending code-point length of pattern.value, ascending terminal name. Do not recalculate this from spelling lengths or truncate the unbounded width 18446744073709551616 to uint64.",
+    "root_fallback": "The root lexer is used after a contextual UnexpectedCharacters failure to distinguish an unexpected defined token from an unknown character. It is not permissive token acceptance for the current parser state.",
+    "selection": "At the current original-source cursor, choose the first matching scanner terminal in that exact record.scanner_terminals order. No global longest match. Each finite terminal retains its own greedy/lazy/ordered semantics and original lookahead visibility.",
+    "source_ref": [
+      "lark/lexer.py:334-353,583-603,614-696",
+      "lark/lexer.py:309-315,367-397"
+    ],
+    "state_source": "inventory.states[state].lexer resolves to exactly one pinned inventory.lexers record; preserve all 76 records including root and both start/end maps.",
+    "unless": "After the chosen regex token matches, use only that lexer callback entry, if present. Its ordered terminals fullmatch the entire token lexeme; only token.type changes. Same-priority string embedding/removal is already represented by scanner_terminals. Do not globally reserve the union of remapped words."
+  },
+  "explicitly_unproved": [
+    "The export contains lexer and parser tables. Literal decoding and Unicode name lookup are handled in Rust.",
+    "Cross-hash-seed export determinism has not been executed by this review.",
+    "External DSLTransformer AST callbacks and variable/parameter validation are not implemented by structural Tree projections.",
+    "No license/distribution blanket clearance or production-rule redistribution grant is implied."
+  ],
+  "format": "reviewed-lark-inventory/v1",
+  "grammar_delta_sha256": "ca3eae37b72ef1a496413be2383ba3122a11752e0eb0c7d00352123e8cb3b30e",
+  "inventory_sha256": "0b3fc07701d9a95467a03371dafe044846dcc91ff3eafb7da2ae31c63c38d642",
+  "lexers_sha256": "2ed143c2fe625657b705883fab7e65b497ed36d58c1ffc480ab3432394d27e84",
+  "options_sha256": "958e48c8a403b5417980c361c30b6f44a289dd584c9697d01989f99988017417",
+  "policy_definitions": {
+    "argument-name-equals-lookahead/v1": {
+      "recognition": "Greedily match ASCII_NAME. Require the following unconsumed characters to be zero or more SPACE/TAB/CR/LF followed by = whose immediately following character is not =. Form feed, vertical tab, Unicode whitespace and comments do not satisfy this lookahead. Priority is exactly 3.",
+      "source_ref": [
+        "tools/frontend_grammar.py:152-155",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    },
+    "binding-name-header-colon-lookahead/v1": {
+      "recognition": "At the cursor reject condition, collect, conversation, imports, strings, variables, metadata, parameters or value followed immediately by zero or more SPACE/TAB then colon. No word-boundary assertion is involved. Otherwise greedily match ASCII_NAME; these words remain usable when the colon guard does not match.",
+      "source_ref": [
+        "tools/frontend_grammar.py:144-146",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    },
+    "cr-optional-lf-runs/v1": {
+      "recognition": "Greedily match one or more units consisting of optional CR then required LF. Bare CR is not a unit, though WS separately consumes it when eligible. Ignore without newline normalization.",
+      "source_ref": [
+        "tools/frontend_grammar.py:159,162",
+        "lark/grammars/common.lark:50-52",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    },
+    "dollar-ascii-name/v1": {
+      "recognition": "Match literal $ then greedy ASCII_NAME. No implicit Unicode identifier continuation or keyword exclusion.",
+      "source_ref": [
+        "tools/frontend_grammar.py:138",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    },
+    "double-quoted-backslash-parity-no-lf/v1": {
+      "recognition": "Match opening double quote, then the earliest closing double quote whose preceding contiguous backslash run has even length, preserving the resolved lazy matching/backtracking. With all actual flags empty and global flags 0, dot cannot consume LF. It can lexically consume CR and other Unicode line separators. An unclosed token or LF before a closing quote does not match. Return the raw spelling. Do not interpret escapes here or substitute the different diagnostic STRING_SPELLING expression.",
+      "source_ref": [
+        "tools/frontend_grammar.py:156,171",
+        "lark/grammars/common.lark:26-29",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    },
+    "exact-contextual-literal/v1": {
+      "parameters": [
+        "spelling"
+      ],
+      "recognition": "Match the exact case-sensitive spelling at the current cursor. No implicit identifier boundary or whitespace skipping. Eligibility, scanner order, and possible production as an Unless remap come exclusively from the pinned current-state lexer record.",
+      "source_ref": [
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    },
+    "fixed-ascii-whitespace-runs/v1": {
+      "codepoints": [
+        32,
+        9,
+        12,
+        13,
+        10
+      ],
+      "recognition": "Greedily match one or more code points in exactly SPACE, TAB, FORM FEED, CR, LF. Vertical tab, U+001C..U+001F, NBSP and other Unicode whitespace are not WS. Ignore through the scanner, preserving original cursor/line accounting.",
+      "source_ref": [
+        "tools/frontend_grammar.py:158,161",
+        "lark/grammars/common.lark:47-48",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    },
+    "identifier-right-after-unicode-boundary/v1": {
+      "recognition": "Before greedily matching ASCII_NAME, reject a cursor beginning right_after followed by a Python Unicode word boundary. The guard is not an ASCII identifier-end guard. No other words are globally reserved by this terminal.",
+      "source_ref": [
+        "tools/frontend_grammar.py:155",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    },
+    "metadata-name-equals-lookahead/v1": {
+      "recognition": "At the cursor reject condition, collect, strings, variables or parameters when followed by a Python Unicode word boundary. Then greedily match ASCII_NAME and require zero or more SPACE/TAB followed by =, without consuming that suffix. Unlike ARG_NAME this guard does not reject ==. Priority is exactly 2.",
+      "source_ref": [
+        "tools/frontend_grammar.py:141-143",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    },
+    "negative-optional-integer-subscript-lookahead/v1": {
+      "recognition": "Greedily match optional - then one or more ASCII digits. Require an unconsumed suffix of zero or more Python Unicode whitespace characters followed by colon or ]. No leading +. Priority is exactly 2, ahead of NUMBER when both are eligible. Lookahead acceptance does not make those Unicode whitespace characters globally ignorable.",
+      "source_ref": [
+        "tools/frontend_grammar.py:71-76,135-137",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    },
+    "ordered-modifier-prefix/v1": {
+      "alternatives": [
+        "fullword",
+        "nocase",
+        "base64",
+        "regex"
+      ],
+      "recognition": "Try fullword, nocase, base64, regex in this exact resolved alternative order, matching a prefix with no added word boundary. Priority is exactly 2. Do not replace it with a global reserved-word rule.",
+      "source_ref": [
+        "tools/frontend_grammar.py:31-35",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    },
+    "ordered-parameter-type-prefix/v1": {
+      "alternatives": [
+        "boolean",
+        "number",
+        "text"
+      ],
+      "recognition": "Try boolean, number, then text as exact case-sensitive prefixes with no added name-end boundary. Context owns eligibility.",
+      "source_ref": [
+        "tools/frontend_grammar.py:150",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    },
+    "ordered-pattern-operator-prefix/v1": {
+      "alternatives": [
+        "contains",
+        "==",
+        "!=",
+        ">=",
+        "<=",
+        "=",
+        ">",
+        "<"
+      ],
+      "recognition": "Try contains, ==, !=, >=, <=, =, >, < in this exact resolved order, with no added word boundary. Preserve any current-context Unless full-token remap to the corresponding literal terminal after this match. == is the equality delta (S-A-9, S-F-34).",
+      "source_ref": [
+        "tools/frontend_grammar.py:130,139",
+        "tools/generate_frontend_grammar.py GRAMMAR_DELTA",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    },
+    "ordered-unsigned-decimal-number/v1": {
+      "recognition": "Preserve the resolved Python ordered alternatives: ASCII digits+ then exponent; or decimal then optional exponent; or ASCII digits+. Decimal is digits+ . digits* OR . digits+. Exponent is e or E, optional + or -, then ASCII digits+. Greedy repetition and ordered backtracking belong to this terminal; do not choose globally longest text among terminals. There is no leading sign here. Do not add a token-end boundary, Unicode digits, underscores, hex syntax, or numeric-value conversion at lexing.",
+      "source_ref": [
+        "tools/frontend_grammar.py:94,157",
+        "lark/grammars/common.lark:8-20",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    },
+    "parameter-name-marker-lookahead/v1": {
+      "recognition": "Reject condition or params followed by Python Unicode word boundary. Also reject policy or load followed by a Python Unicode word boundary unless the characters immediately after the word are zero or more SPACE/TAB then colon. Then greedily match ASCII_NAME. Newline/form feed do not satisfy the colon exception. POLICY_BOUND and LOAD_BOUND remain separate contextual literals. The load guard is the load-marker delta (S-F-10).",
+      "source_ref": [
+        "tools/frontend_grammar.py:147-151",
+        "lark/lexer.py:334-353,583-603,614-696",
+        "tools/generate_frontend_grammar.py GRAMMAR_DELTA"
+      ]
+    },
+    "slash-line-comment-cr-lf/v1": {
+      "recognition": "Match // then greedily consume any characters other than CR and LF. The prefix alone is allowed. Other Unicode line-separator code points remain comment characters. Ignore after matching through the existing scanner; no pre-strip pass.",
+      "source_ref": [
+        "tools/frontend_grammar.py:160-163",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    },
+    "start-early-ascii-tail-guard/v1": {
+      "recognition": "Match start, one or more SPACE/TAB, early; reject if the next character is an ASCII letter, ASCII digit or underscore. Do not substitute Python Unicode word boundary. No newline/form feed between the words. Priority is exactly 2.",
+      "source_ref": [
+        "tools/frontend_grammar.py:21-23,140",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ]
+    }
+  },
+  "root_review": {
+    "decision": "The 79-terminal inventory recognizes == as a literal and a pattern operator. LOAD_BOUND matches the load marker, which is reserved in parameter names.",
+    "distribution": "Preserve Lark MIT provenance (LICENSE.lark).",
+    "new_dependency": false
+  },
+  "rules_sha256": "09af7181a4e2575e2ad005a57743253cd326c8f36e64154dd7339295bc7172cd",
+  "shared_predicates": {
+    "ASCII_NAME": "[A-Za-z_] followed by zero or more [A-Za-z0-9_], greedily; this is a policy description, not an emitted regex.",
+    "python_unicode_whitespace": {
+      "half_open_codepoint_ranges": [
+        [
+          9,
+          14
+        ],
+        [
+          28,
+          33
+        ],
+        [
+          133,
+          134
+        ],
+        [
+          160,
+          161
+        ],
+        [
+          5760,
+          5761
+        ],
+        [
+          8192,
+          8203
+        ],
+        [
+          8232,
+          8234
+        ],
+        [
+          8239,
+          8240
+        ],
+        [
+          8287,
+          8288
+        ],
+        [
+          12288,
+          12289
+        ]
+      ],
+      "note": "The exporter fails unless these ranges equal str.isspace() on the pinned interpreter, and writes them to grammar.json (unicode_classes.python_isspace), which the Rust lexer reads.",
+      "source_ref": [
+        "CPython3.13.11 re/__init__.py:64-84",
+        "CPython3.13.11 cpython/unicodeobject.h:657-695"
+      ]
+    },
+    "python_unicode_word": "Underscore or a CPython 3.13.11 / Unicode 15.1 str.isalnum() character. The exporter writes the class as half-open code point ranges (grammar.json unicode_classes.python_word), computed from the pinned interpreter, and the Rust lexer reads that table.",
+    "python_unicode_word_boundary": "At a position, exactly one of the adjacent code points is python_unicode_word; an absent endpoint side is nonword. Used only where the actual resolved terminal contains \\b.",
+    "source_profile_note": "The inventory captured CPython3.13.11/Unicode15.1.0. This pins the reviewed observation. It does not settle the native source compiler compile-time literal/name/Unicode-profile policy, which remains a separate explicit gap."
+  },
+  "source_profile_sha256": "1375838139bd5df4c06a54b70c603bdf3ef539a026204b03c112b3ba579b1846",
+  "status": "accepted_for_structural_export",
+  "terminal_policies": [
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "after"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:57",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "AFTER",
+      "terminal_sha256": "79172542ddc92eacc174432ce73b201b4e6b869ca671c4f632a659d68320f415"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "all"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:87",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "ALL",
+      "terminal_sha256": "2142804e344fda712a8f2eda58689b8903314115f0b91adef2ab16f3b2ccd87d"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "and"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:51",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "AND",
+      "terminal_sha256": "c8bc92e27eca1521f6819bbfe5966dc4f366cb9b912e18da100e73c196cb31d0"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "any"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:86",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "ANY",
+      "terminal_sha256": "f173b875e8afbdf4edf2f028500e8147416da828be498a479b5ad89df11fdabd"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "argument-name-equals-lookahead/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:154",
+        "tools/frontend_grammar.py:152-155",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "ARG_NAME",
+      "terminal_sha256": "270561fc729daaa9288e75f1cd305264eba21f8876facd194cc155d2f18573ee"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "as"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:111",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "AS",
+      "terminal_sha256": "07237eba57d5bbfd15a6280008f792c76fda3510a1d3d628f019f6a8246f08b4"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "@"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:82",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "AT",
+      "terminal_sha256": "0102a9762b34a3b1ad1f5ad25f67e15c7da68f6793871982636aa3f7894a819a"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "before"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:55",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "BEFORE",
+      "terminal_sha256": "8f13d70bbaef44b6a0cf58ff009f8ce824be38b51600e01244c0a452606bd3f9"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "category"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:20",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "CATEGORY",
+      "terminal_sha256": "fbc3a8e7d70e5f07b5bf624d7adbe36c78f36ec3d829deeab1c866cecc55398d"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": ":"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:43",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "COLON",
+      "terminal_sha256": "ea70bcdc56b6761cde69d4db2071b04dfebc886f956ff4cc8d4be6d00809194c"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": ","
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:66",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "COMMA",
+      "terminal_sha256": "97bbbac5ef88cc6b634ea9e10595975f2c6bdfdaa162521d527eedfa11ba4003"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "contains"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:107",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "CONTAINS",
+      "terminal_sha256": "a533e8c316708d922647de29b634c3838b4c82f2057be591f6bc474eecbb1c60"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "contains_any"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:108",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "CONTAINS_ANY",
+      "terminal_sha256": "576e896c9737cc4dc6bc0d72481af78168a547b8a3fc66909198c11a129bafc0"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "."
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:69",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "DOT",
+      "terminal_sha256": "226b1aa9336586c5e714b6ce42118c74521057e983ef9d2c37d331850e8a489f"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "else"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:48",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "ELSE",
+      "terminal_sha256": "e3386e522bd8e0355708ba7623080c6b5604191ef2a4c33e80f7e389886b9eb9"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "="
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:27",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "EQUAL",
+      "terminal_sha256": "96b66b460c79280833e2a681b88af23fbee704b7386d4894e244f6f901f38bbb"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "false"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:94",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "FALSE",
+      "terminal_sha256": "36f65a53387af51c72a74a815205dabe2c4650fa5b8c9111ab7b0412449583c0"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "for"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:127",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "FOR",
+      "terminal_sha256": "92c920468ca2a07a0bbcd9c5cc6b71d55e13c388a4b1f60c1f9962ca52da80dd"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "#"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:83",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "HASH",
+      "terminal_sha256": "b052745177edf5db337524cf161ab50404d9ef4c196550e9dd0cefa5110e8452"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "identifier-right-after-unicode-boundary/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:155",
+        "tools/frontend_grammar.py:155",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "IDENTIFIER",
+      "terminal_sha256": "1d22680b4f19d6b286f6f410998f5aae31b3c47e80009c0587144b8fb454fa40"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "if"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:48",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "IF",
+      "terminal_sha256": "505b2c65c8c95b01cae6736eab19b0acd3bf9762de29ae771b0ce6ab4e93e632"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "in"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:111",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "IN",
+      "terminal_sha256": "56e5604852a29a4951ff7c3367956e3078553570215d204196c60de928af587c"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "inside"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:113",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "INSIDE",
+      "terminal_sha256": "18c0b7e19a34ebc92a7fdb2355348cfacfd0a5eaad2dc4f6ca01d0adc3893c36"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "{"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:129",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "LBRACE",
+      "terminal_sha256": "42288efb24c1d8b8e856f92391da52b0957be3005a464b366c2e8c526be8cb85"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "<"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:101",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "LESSTHAN",
+      "terminal_sha256": "f47b7e0f61a94a6d3fec7e767b9667bfd2ed1fd9ae6ebb39965baf2cc43987db"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "slash-line-comment-cr-lf/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:160",
+        "tools/frontend_grammar.py:160-163",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "LINE_COMMENT",
+      "terminal_sha256": "ab021868a237263f58c31ad76e9829716f180c44f79a6a7bf11238b93ad6b6df"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "load"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/generate_frontend_grammar.py GRAMMAR_DELTA",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "LOAD_BOUND",
+      "terminal_sha256": "5b02eb31fb8c16938953457dc84d1e06ab514f71a7aefc713c59c107857528a3"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "("
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:64",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "LPAR",
+      "terminal_sha256": "48d29ffabbf76f02651d5d7be21c517e9637f86e0bb57a38f906273bb9aef9d7"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "["
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:71",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "LSQB",
+      "terminal_sha256": "f03cbdcc1458b165dcc0bc33cb8e650eda459c402bb9004b587edbbbf1b4f9fe"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "matches"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:110",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "MATCHES",
+      "terminal_sha256": "38093b3cf6f1ba57d512c45bafc2776d9a8791940fed2838ae845f4aaa4b974b"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "metadata-name-equals-lookahead/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:143",
+        "tools/frontend_grammar.py:141-143",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "METADATA_KEY",
+      "terminal_sha256": "e6a3c03e43021e1ca546e007e1e01c57ad0596e34d7080ed8cc9fe5d36696e50"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "-"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:94",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "MINUS",
+      "terminal_sha256": "8849b0b5928823991900ada1a2326496a18d773d3a0b3671beaa89db8364fa27"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "ordered-modifier-prefix/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:35",
+        "tools/frontend_grammar.py:31-35",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "MODIFIER",
+      "terminal_sha256": "f3fc658a61ba68215632e4f191d89742fa12224e37646b40efe66b0368a2cb92"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": ">"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:100",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "MORETHAN",
+      "terminal_sha256": "f17f706f1d7123c3aa358f965dbef3adff1b3c693a52941fbdacac8254e2f5a6"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "cr-optional-lf-runs/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:159",
+        "tools/frontend_grammar.py:159,162",
+        "lark/grammars/common.lark:50-52",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "NEWLINE",
+      "terminal_sha256": "6892607c7bba586772d7049beba2a41924caaf14f6f736c8a142913835b7c7a4"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "not"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:52",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "NOT",
+      "terminal_sha256": "56cc354ade5b08082f5cf6740cc2c33c806ff0ec89108a840eb5ad79fca22a1f"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "null"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:94",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "NULL",
+      "terminal_sha256": "02563c77e69708cc17d89c57b9dc6c19fbb6c2350e57d28a210bff3dfbf72b9a"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "ordered-unsigned-decimal-number/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:157",
+        "tools/frontend_grammar.py:94,157",
+        "lark/grammars/common.lark:8-20",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "NUMBER",
+      "terminal_sha256": "354ea571eb621f53c5c47bca7f320b90b945873cfdf0ceae91114aad6cf2f523"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "of"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:84",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "OF",
+      "terminal_sha256": "ac0e9008765bc12453b22731234e4d87f943f8509dbd2e7889a20b5a957593d6"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "or"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:50",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "OR",
+      "terminal_sha256": "2feb8bfada0fe0fb77cd0c6dc7e0f5a7b9e77e4a2800648c7dbea3fe244f23c8"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "parameter-name-marker-lookahead/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:149",
+        "tools/generate_frontend_grammar.py GRAMMAR_DELTA",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "PARAM_NAME",
+      "terminal_sha256": "05e10fc5cfb1356a429becfe6591e8addb16d982c73dfe54c9631357823c597c"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "ordered-parameter-type-prefix/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:150",
+        "tools/frontend_grammar.py:150",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "PARAM_TYPE",
+      "terminal_sha256": "d8181f1421132b82b42b9cfce8e087a6cae88b5cd2e674f6d47b4249dfd3344e"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "ordered-pattern-operator-prefix/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:139 (equality delta, tools/generate_frontend_grammar.py)",
+        "tools/frontend_grammar.py:130,139",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "PATTERN_OPERATOR",
+      "terminal_sha256": "51c99334f3b52a7300dcb3baed1ccbddbae10cfeb686a10a797b38c125284a39"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "+"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:118",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "PLUS",
+      "terminal_sha256": "8adf7ababe21c32d50be7f431870743dc234efc7dee27a12ef40dcfd496ae31a"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "policy"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:151",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "POLICY_BOUND",
+      "terminal_sha256": "bebe99f538eca5fa782d58a701241d903c0108769272f15a4e8e90ec95a2314c"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "private"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:17",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "PRIVATE",
+      "terminal_sha256": "b63f55bce63ee6187e803e35eca63be9deeaff645917f2179d924065b067df5c"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "}"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:129",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "RBRACE",
+      "terminal_sha256": "68fcd91b8ac22d3e552b9506fb139991b6d2333c8efd71d9711cf19c044ee558"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "right_after"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:133",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "RIGHT_AFTER",
+      "terminal_sha256": "1ed39b13f87ea7a49b682a7b394c25c5077bc8534017df3071477a1c2f7d9cf8"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "right_before"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:56",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "RIGHT_BEFORE",
+      "terminal_sha256": "e4fdb811d896dc6023ec723b262ba11427379a1ef050d9d1ff7861f3809c9a92"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": ")"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:64",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "RPAR",
+      "terminal_sha256": "d74f68b7f267df7fba079c1f7bbcab17af6aecb8d25a116d8fd5601bc6728de4"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "]"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:71",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "RSQB",
+      "terminal_sha256": "6a57bfb4b08f4fb099af89fb7eb9a26ce06b536b2d0bb4ba16004e805df384f0"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "rule"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:15",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "RULE",
+      "terminal_sha256": "4b7cd9b4e20e656574a759cccefb176b32b3c570293836ac9e317dd387aacba1"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "negative-optional-integer-subscript-lookahead/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:137",
+        "tools/frontend_grammar.py:71-76,135-137",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "SIGNED_INT",
+      "terminal_sha256": "f72d5ab7ba20a2ddb0ee09adcde8d04eccb34a26f3ea5c00785234bb8662c397"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "start-early-ascii-tail-guard/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:140",
+        "tools/frontend_grammar.py:21-23,140",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "START_EARLY",
+      "terminal_sha256": "18abc8a0b41c2caed500cea3cccc35dee8222d4583a7e70dc2152cadbc377902"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "double-quoted-backslash-parity-no-lf/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:156",
+        "tools/frontend_grammar.py:156,171",
+        "lark/grammars/common.lark:26-29",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "STRING",
+      "terminal_sha256": "c12a63f6f23af561add7d26da895cbb6e6b4b8902a322de8a6fc59c78ee24735"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "dollar-ascii-name/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:138",
+        "tools/frontend_grammar.py:138",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "STRING_VAR",
+      "terminal_sha256": "26f6569ec02104db6500f37b252a5926e3f6c60c7a7fabe42175136cdd53110f"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "~"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:109",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "TILDE",
+      "terminal_sha256": "c5020c9cad4654269da208e50ac75f5663c68b1203d992363af310bb3caff157"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "true"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:94",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "TRUE",
+      "terminal_sha256": "3930767708b7106cfb761f83f78c0ad247027bcff640b6d4c45fd456aacaf1f1"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "until"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:61",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "UNTIL",
+      "terminal_sha256": "4a24badac74af20acb6da4f7798007eda77bc5df04e6e7f05463291c04de04af"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "valid"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:32",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "VALID",
+      "terminal_sha256": "f1f6f2e38b41f2a9bfd4b9ac68fb4173a78d5ee0b382604e476949789e50ad7c"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "value"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:16",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "VALUE",
+      "terminal_sha256": "bb4ef56f569dbc1d15972cf000d34e672536e1994d85352bf6e214a5b80476cd"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "binding-name-header-colon-lookahead/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:146",
+        "tools/frontend_grammar.py:144-146",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "VAR_NAME",
+      "terminal_sha256": "02b969f0c39ecd149f65304eb5920591fae2120c29ae79b6d80cd8abeafb6804"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "where"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:125",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "WHERE",
+      "terminal_sha256": "d28fb7bb59d902785f0c03b7ff13ea9ef5c18a0c6d771a00e343b440f82b1c3c"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "*"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:134",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "WILDCARD",
+      "terminal_sha256": "dd620e08255ef1331543daef09d0d856438a7d34b2b98f3f78248905ef36b861"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "within"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:55",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "WITHIN",
+      "terminal_sha256": "4a6d159518394f4d1ecb91d97d75d18f8c204fb9ee1dfdacebd9aa027222138a"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {},
+      "policy_id": "fixed-ascii-whitespace-runs/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:158",
+        "tools/frontend_grammar.py:158,161",
+        "lark/grammars/common.lark:47-48",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "WS",
+      "terminal_sha256": "b16b59f42d05d4a183ce66215e8d6aebfd95ca638fba163549dee9e37b69a822"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "condition:"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:15",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "__ANON_0",
+      "terminal_sha256": "7bf34ca069aa639ffb7b2ab5d565a5c2b52cf66ce4767c73c2d8aab3ecf446e3"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "value:"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:16",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "__ANON_1",
+      "terminal_sha256": "4d75743df6c56985c926b772df8197a62455baae4ce176d1d8e30e78c836b2c3"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "!="
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:99",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "__ANON_10",
+      "terminal_sha256": "a674d0250561acea96170b9c23955dacb98ba848bd4b0bab7a33e8d325af0b8d"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": ">="
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:102",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "__ANON_11",
+      "terminal_sha256": "4c7dcee2b05640ff119b5997125cbd067463a1bf8cd05d11002d5d0d6bec60c2"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "<="
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:103",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "__ANON_12",
+      "terminal_sha256": "24013c4ef0c9e9ba07fa1b5666852cd90be616b3657f8d0acf20c454fc9724ab"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "imports:"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:18",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "__ANON_2",
+      "terminal_sha256": "d455aed777534cbb4ed3263735d162b93b973576f2037398edbbf466e07095cb"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "conversation:"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:24",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "__ANON_3",
+      "terminal_sha256": "b49cdd5afda84a8f955f2fcdc9a32c5d30e647add2bb399df56816e974994131"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "collect:"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:25",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "__ANON_4",
+      "terminal_sha256": "2863a0d5111d14c8aaaf7867eaec71be18ffc939fafbe213b906c615acdc645e"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "metadata:"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:26",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "__ANON_5",
+      "terminal_sha256": "b6dde3884efde1e8244ed0ecc3a4efd8f9c9f23698815d5850655fa0150818e9"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "strings:"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:28",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "__ANON_6",
+      "terminal_sha256": "8ed6dd0ff7a37f8c474133c2ad6eb2768ac46c9bb04b7940fe1e14e7aa7a01d1"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "variables:"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:40",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "__ANON_7",
+      "terminal_sha256": "246e46bb3153a170215c8bede0c1a046b5de655ad6ad4d3e2e3ed8825577369d"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "parameters:"
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:42",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "__ANON_8",
+      "terminal_sha256": "7397d237a84a5a765a238b6333f1a5afe40ce55612a5ddebcf7eac476286a31a"
+    },
+    {
+      "context_policy": "inventory-contextual-first/v1",
+      "parameters": {
+        "spelling": "=="
+      },
+      "policy_id": "exact-contextual-literal/v1",
+      "source_ref": [
+        "tools/frontend_grammar.py:98 (equality delta, tools/generate_frontend_grammar.py)",
+        "lark/lexer.py:76-90",
+        "lark/lexer.py:334-353,583-603,614-696"
+      ],
+      "status": "reviewed",
+      "terminal": "__ANON_9",
+      "terminal_sha256": "2ee7ab2fff17d68f2bc4f4295e79bb6f63cd7f117e4ae251ab94ba2d706c6ecf"
+    }
+  ],
+  "tree_projection_policy": {
+    "child_filter_no_placeholders": "505 rules have exact ordered (raw child index, expand child.children) pairs; filtered punctuation is omitted. Preserve helper flattening and retained named terminals.",
+    "child_filter_placeholders": "4 rules (placeholder_rule_ids) have exact ordered (raw child index, expand, preceding None count) triples plus trailing None count. An omitted EBNF optional marker is not universally an explicit None.",
+    "default_callback": "With transformer=null and tree_class=null, the pinned Lark owner constructs Tree(callback_name,children). final_callback_type=functools.partial alone is not a general callable schema; these exact options and source pins supply that known base.",
+    "default_tree_callback_rules": 42,
+    "expand_single_child": "10 rules return their single projected child, otherwise construct the default Tree. No ambiguous or position-propagation wrapper is active.",
+    "options_count": 24,
+    "placeholder_rule_ids": [
+      29,
+      30,
+      58,
+      354
+    ],
+    "rule_count": 561,
+    "source_ref": [
+      "lark/parse_tree_builder.py:16-23,94-187,331-389",
+      "lark/lark.py:482-494",
+      "lark/grammar.py:66-99"
+    ],
+    "status": "source_reviewed_for_this_fixed_inventory_only",
+    "wrapper_counts": {
+      "lark.parse_tree_builder.ChildFilterLALR": 4,
+      "lark.parse_tree_builder.ChildFilterLALR_NoPlaceholders": 505,
+      "lark.parse_tree_builder.ExpandSingleChild": 10
+    },
+    "wrapper_order": "Preserve recorded wrapper construction order and the pinned apply order. Each current chain has at most one wrapper."
+  }
+}
