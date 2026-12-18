@@ -1,0 +1,968 @@
+[
+{
+"case": {
+"id": "e1",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=2) contains \"xx key yy\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx key yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy key zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+}
+]
+}
+},
+"python": "no_match"
+},
+{
+"case": {
+"id": "e2",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=2) contains \"\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx key yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy key zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "e3",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=2, head=5) contains \"xxxxx\\n\u2026\\nxxx key yy\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx key yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy key zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+}
+]
+}
+},
+"python": "no_match"
+},
+{
+"case": {
+"id": "e5",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    len(messages[0].content.extract($k.spans(messages[0].content), left=1, right=1)) = 9\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "aa key bb"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "e6",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    any c in tool_calls where c.raw_arguments.extract($k.spans(c.raw_arguments), left=2, right=2) contains \"\\\"key\\\"\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "go"
+},
+{
+"role": "assistant",
+"content": "",
+"tool_calls": [
+{
+"id": "c1",
+"type": "function",
+"function": {
+"name": "f",
+"arguments": "{\"a\": \"key\", \"b\": \"no\"}"
+}
+}
+]
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "e7",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    any s in $k.spans(messages) where messages.extract(s, left=2, right=1) = \"a key \"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "xa key b"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x0",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=4) = \"\u2026\\nxyzkey\ud83d\ude00k \ud83d\ude00k\u00e9\\nkey\u00e9keyab \ud83d\ude00k\u00e9\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "ab\nab\ud83d\ude00k\n\ud83d\ude00k\n\nxyzkey\ud83d\ude00k \ud83d\ude00k\u00e9\nkey\u00e9keyab \ud83d\ude00k\u00e9"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x1",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=6) = \"\u00e9key\\n\u2026\\n \u00e9\ud83d\ude00k\ud83d\ude00kkey\u00e9xyzxyz \u00e9\u00e9key\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\u00e9key\n\u00e9 ab\u00e9\ud83d\ude00k\ud83d\ude00k \u00e9\ud83d\ude00k\ud83d\ude00kkey\u00e9xyzxyz \u00e9\u00e9key"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x3",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=1, right=2) = \"\u2026\\nbkeyab \u00e9\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\u00e9\n\u00e9 abkeyab \u00e9"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x4",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=2, right=3, head=2) = \"ab\\n\u2026\\nyzkeyxyz\\n\\nabkeyaba\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "ab\ud83d\ude00kxyzxyzkeyxyz\n\nabkeyabab\ud83d\ude00k"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x5",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=2, right=6, head=5) = \"  \\n\u00e9keyabkey\\n\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "  \n\u00e9keyabkey\n"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x7",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=2, head=2) = \" xyz\ud83d\ude00kkey key\\n\u00e9xyz\u00e9key\ud83d\ude00k\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": " xyz\ud83d\ude00kkey key\n\u00e9xyz\u00e9key\ud83d\ude00k\u00e9\ud83d\ude00k"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x8",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=1, right=2, head=2) = \"ab\ud83d\ude00k keyxy\\n\u2026\\nbkey key\u00e9a\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "ab\ud83d\ude00k keyxyz\n\ud83d\ude00k\ud83d\ude00kab\ud83d\ude00kabkey key\u00e9abxyzxyzab"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x9",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=4, right=2, head=2) = \"xyzkeyab\\nabab\u00e9\ud83d\ude00kkey\\n\u00e9\\n\\nab \u00e9\\nkeykeyxyzxyz key\u00e9\\n\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "xyzkeyab\nabab\u00e9\ud83d\ude00kkey\n\u00e9\n\nab \u00e9\nkeykeyxyzxyz key\u00e9\n"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x10",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3) = \"\\n \u00e9key\\nkey\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\n \u00e9key\nkey\ud83d\ude00k ab\ud83d\ude00k\u00e9\u00e9\nxyz\u00e9\n\ud83d\ude00k"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x11",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=2, right=3, head=2) = \"ab\u00e9key\ud83d\ude00k \\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "ab\u00e9key\ud83d\ude00k ab\u00e9 xyz\ud83d\ude00k\u00e9xyz  \n\n"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x12",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=1, head=5) = \"  \u00e9key\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "  \u00e9key \ud83d\ude00kxyz\u00e9\n \ud83d\ude00kab"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x13",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=5, right=4) = \"\u2026\\nxyzabkey\ud83d\ude00k\ud83d\ude00k\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "xyz\ud83d\ude00kxyz\ud83d\ude00kxyzabkey\ud83d\ude00k\ud83d\ude00k\ud83d\ude00kab"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x15",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=2, right=6, head=2) = \"\\n\u00e9xyz\ud83d\ude00kkey xyz\ud83d\ude00k\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\n\u00e9xyz\ud83d\ude00kkey xyz\ud83d\ude00kabab\nab "
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x17",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=5, right=5, head=5) = \"xyz\u00e9x\\n\u2026\\nk ab\\nkey\\n\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "xyz\u00e9xyz\u00e9\u00e9\ud83d\ude00kab\ud83d\ude00k ab\nkey\n"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x19",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=1) = \"\u2026\\nab\\nkey\u00e9\\n\u2026\\n\u00e9\\n\\nkey\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\ud83d\ude00k\ud83d\ude00k\nab\nkey\u00e9\u00e9xyz xyz\n\u00e9\u00e9\ud83d\ude00k\n\u00e9\n\nkey"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x20",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=1) = \"\u00e9keyab\u00e9\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\u00e9keyab\u00e9"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x21",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=6) = \"\u2026\\nxyzkeyxyz\u00e9\u00e9\\nabkeyab ab\ud83d\ude00k\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": " ab \nxyzkeyxyz\u00e9\u00e9\nabkeyab ab\ud83d\ude00k"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x22",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=1, right=1, head=5) = \"\ud83d\ude00kxyzabkeyx\\n\u2026\\nbkeya\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\ud83d\ude00kxyzabkeyxyzxyzabkeyabxyzxyzabxyzabab\ud83d\ude00k\u00e9  \ud83d\ude00kxyz\nxyzab "
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x23",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=1, head=5) = \" \u00e9\u00e9xyzkeyab\ud83d\ude00k\\nkey keya\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": " \u00e9\u00e9xyzkeyab\ud83d\ude00k\nkey keyabxyzxyzxyz\u00e9ab\nxyz  "
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x25",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=4, right=3) = \" keyabab ab\u00e9 keykey\\n\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": " keyabab ab\u00e9 keykey\n"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x26",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=6) = \"key\ud83d\ude00k\u00e9\ud83d\ude00k key\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "key\ud83d\ude00k\u00e9\ud83d\ude00k key xyzxyzab\u00e9 "
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x27",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=2, right=2, head=2) = \"ab\\n\u2026\\nz\\nkeykey\ud83d\ude00k\u00e9\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "ab\ud83d\ude00k\u00e9\nabab xyz xyz\n\ud83d\ude00kxyz\nkeykey\ud83d\ude00k\u00e9"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x28",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), right=3, head=5) = \"ab\\nxyzkey ab\\n\u2026\\nkeykeyabxyz \\nkey\\nxyz\u00e9\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "ab\nxyzkey abab\n\n\ud83d\ude00kxyz\u00e9keykeyabxyz \nkey\nxyz\u00e9"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x29",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), right=5, head=5) = \"xyz\\n\\n\\n\u2026\\nkeyab\ud83d\ude00k\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "xyz\n\n\n\n \ud83d\ude00k\ud83d\ude00k   \n\ud83d\ude00k\n\u00e9ab \ud83d\ude00k\ud83d\ude00kkeyab\ud83d\ude00k"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x30",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=1, right=2) = \"\u2026\\nkkeykey\\n\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "ab\n\ud83d\ude00k ab\u00e9\u00e9 \nxyz abxyz\u00e9 xyzxyz\ud83d\ude00kkeykey\n"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x31",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), right=3, head=5) = \"\\nkeyab\\n \"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\nkeyab\n "
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x32",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=4, right=5) = \"key\ud83d\ude00kkey\u00e9\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "key\ud83d\ude00kkey\u00e9"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x33",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), right=5, head=5) = \"\u00e9ab\\n \\n\u2026\\nkeyxyz\u00e9keyxyzkey\\n \\nkeyabkeyxyzxyz\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\u00e9ab\n \u00e9\u00e9xyz\u00e9 \ud83d\ude00k\u00e9keyxyz\u00e9keyxyzkey\n \nkeyabkeyxyzxyz"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x34",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=4, right=4) = \"\u00e9key keyab\\nxyz  ab\\nabkey\u00e9\\nab\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\u00e9key keyab\nxyz  ab\nabkey\u00e9\nab\u00e9xyz\n\nxyzab"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x35",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=6, right=2, head=5) = \"keyxy\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "keyxyz\u00e9ab\ud83d\ude00k\ud83d\ude00kabxyz\u00e9\ud83d\ude00k\u00e9"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x36",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=1, head=5) = \"\u00e9\u00e9\\nkey\\nabkeyxyz\\nkeykey\ud83d\ude00kkeyx\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\u00e9\u00e9\nkey\nabkeyxyz\nkeykey\ud83d\ude00kkeyxyzxyz"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x37",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), head=5) = \" abkey\\n\u2026\\nkeyxyz\\n key\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": " abkey\ud83d\ude00kxyzkeyxyz\n key\ud83d\ude00k\u00e9 \n\ud83d\ude00k\u00e9\n"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x39",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=1, right=3) = \"\u2026\\nzkeyxyz\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\nab\ud83d\ude00k  \u00e9\n\ud83d\ude00kab\nab\ud83d\ude00k\n \ud83d\ude00kabxyzkeyxyzxyz\u00e9\n"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x40",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=3, head=2) = \"keykey\u00e9\u00e9\u00e9key\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "keykey\u00e9\u00e9\u00e9key"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x42",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=6, right=2) = \" ab  key\u00e9\u00e9\\n\u00e9keyab\\n\u2026\\n\u00e9xyzabkeyab\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": " ab  key\u00e9\u00e9\n\u00e9keyab\ud83d\ude00k \ud83d\ude00k \u00e9xyzabkeyab\ud83d\ude00k\u00e9"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x43",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=2, right=2) = \" keyab\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": " keyab\ud83d\ude00k"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x44",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=5, head=2) = \"key\\n  \ud83d\ude00k\u00e9key\ud83d\ude00k\\nabab \\n\u00e9\\n\u00e9key\u00e9\\nkeyxyz\u00e9\\nkeyxyz\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "key\n  \ud83d\ude00k\u00e9key\ud83d\ude00k\nabab \n\u00e9\n\u00e9key\u00e9\nkeyxyz\u00e9\nkeyxyz"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x45",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=6, head=5) = \"ab\u00e9 ababkey\\n\\n \u00e9\ud83d\ude00k\u00e9\u00e9\\n\u00e9key\\nxyz \\nabkey key\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "ab\u00e9 ababkey\n\n \u00e9\ud83d\ude00k\u00e9\u00e9\n\u00e9key\nxyz \nabkey key"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x46",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), right=5) = \"keykeyxyz\ud83d\ude00k\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "keykeyxyz\ud83d\ude00k\ud83d\ude00kxyzxyzab"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x47",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=6) = \"\ud83d\ude00k key key\\n\u00e9\\nkey \"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\ud83d\ude00k key key\n\u00e9\nkey "
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x49",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), right=2) = \"\\nkeykey\u00e9\u00e9\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\nkeykey\u00e9\u00e9\nxyz\n \u00e9xyz\u00e9"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x50",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=5, right=1) = \"xyz\u00e9xyzkey\ud83d\ude00k\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "xyz\u00e9xyzkey\ud83d\ude00k"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x51",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=1, right=4) = \"\u2026\\n\\nkey\ud83d\ude00kab\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "xyzab  xyz\ud83d\ude00k xyz\n\u00e9\nkey\ud83d\ude00kab\n \ud83d\ude00k"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x52",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=2) = \"ab key\ud83d\ude00k\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "ab key\ud83d\ude00k\ud83d\ude00kab\ud83d\ude00k"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x53",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=3, right=4) = \"xyzkey \u00e9\\nkey\ud83d\ude00k\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "xyzkey \u00e9\nkey\ud83d\ude00k"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x54",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), right=3, head=2) = \"key \\n\u00e9key\\n\u00e9\ud83d\ude00kababkey\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "key \n\u00e9key\n\u00e9\ud83d\ude00kababkey"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x55",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=6) = \"\ud83d\ude00k\ud83d\ude00kxyzkeyab\\n\ud83d\ude00k\u00e9xyzkey\\n\u2026\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\ud83d\ude00k\ud83d\ude00kxyzkeyab\n\ud83d\ude00k\u00e9xyzkey \u00e9\ud83d\ude00k\n\n"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x56",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content)) = \" abkey\\n\u2026\\nkey\\n\u2026\\nkeykey\\n\u2026\\nkey\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": " abkey\ud83d\ude00k\ud83d\ude00k xyz\u00e9abkeyab\u00e9\u00e9ab \nababkeykeyxyz\ud83d\ude00k\nxyzkey"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x57",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=1, right=4, head=5) = \"\ud83d\ude00kab \\n\u2026\\nzkey\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "\ud83d\ude00kab \ud83d\ude00kabxyzkey"
+}
+]
+}
+},
+"python": "match"
+},
+{
+"case": {
+"id": "x58",
+"rules": [
+"rule \"R\"\nstrings:\n    $k = \"key\"\ncondition:\n    messages[0].content.extract($k.spans(messages[0].content), left=4, right=6) = \"ab\u00e9ababkey\u00e9xyz\"\n"
+],
+"conversation": {
+"messages": [
+{
+"role": "user",
+"content": "ab\u00e9ababkey\u00e9xyz"
+}
+]
+}
+},
+"python": "match"
+}
+]

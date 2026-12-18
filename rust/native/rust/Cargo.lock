@@ -1927,6 +1927,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quarry-cli"
+version = "0.3.0-alpha.1"
+dependencies = [
+ "libc",
+ "quarry",
+ "serde_json",
+]
+
+[[package]]
 name = "quarry-pii"
 version = "0.3.0-alpha.1"
 dependencies = [
