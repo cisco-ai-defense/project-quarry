@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/quarry",
     "crates/quarry-pii",
     "crates/quarry-retry",
 ]
@@ -13,6 +14,7 @@ repository = "https://github.com/cisco-ai-defense/project-quarry"
 publish = false
 
 [workspace.dependencies]
+quarry = { path = "crates/quarry" }
 quarry-pii = { path = "crates/quarry-pii" }
 quarry-retry = { path = "crates/quarry-retry" }
 serde = { version = "1.0.229", features = ["derive"] }
