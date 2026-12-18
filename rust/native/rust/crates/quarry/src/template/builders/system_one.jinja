@@ -1,0 +1,4 @@
+{#- The open-source Quarry system_one builder: the question, the tools as data, the messages as they are. -#}
+{{- msg("system") -}}{{ constitution }}
+{%- if tools -%}{{- msg("user", parts=true) -}}{{ text_part() }}{{ {"tools": tools}|tojson(true) }}{%- endif -%}
+{%- for m in messages -%}{{ copy(m) }}{%- endfor -%}

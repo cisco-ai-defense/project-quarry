@@ -1,0 +1,6 @@
+{#- Each message's text as Quarry's Message.content reads it (a text content, or its text parts joined), marked as copied (S-E-35). -#}
+{%- for m in messages -%}{%- set i = loop.index0 -%}
+{%- if not loop.first -%}{{ seg_synthetic("separator") }}{{ "。" }}{%- endif -%}{{ seg_message(i) }}
+{%- if m.content is string -%}{{ seg_copied(i, 0) }}{{ m.content }}
+{%- elif m.content -%}{%- for p in m.content -%}{%- if p.type == "text" -%}{{ seg_copied(i, loop.index0) }}{{ p.text or "" }}{%- endif -%}{%- endfor -%}
+{%- endif -%}{%- endfor -%}
