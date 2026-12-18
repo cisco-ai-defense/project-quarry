@@ -1,0 +1,4510 @@
+{
+ "compiler_version": "quarry-1",
+ "deprecated_spellings": [
+  {
+   "canonical": "a == b",
+   "change": "C-123",
+   "id": "equality",
+   "meaning": "Equality",
+   "rule": "S-A-9",
+   "written": "a = b"
+  },
+  {
+   "canonical": "$s in T",
+   "change": "C-64",
+   "id": "contains-string",
+   "meaning": "Pattern test of a declared string",
+   "rule": "S-D-34",
+   "written": "T contains $s, T contains_any $s"
+  },
+  {
+   "canonical": "#p in T, with $p = \"lit\" under strings:",
+   "change": "C-59",
+   "id": "count-pattern",
+   "meaning": "Match count of a literal in a text",
+   "rule": "S-D-34",
+   "written": "count(T, pattern=\"lit\"), count(T, \"lit\")"
+  },
+  {
+   "canonical": "len(x)",
+   "change": "C-58",
+   "id": "count-size",
+   "meaning": "Size of a collection or length of a text",
+   "rule": "S-C-12",
+   "written": "count(x)"
+  },
+  {
+   "canonical": "r.content, c.response.content",
+   "change": "C-63",
+   "id": "response-result",
+   "meaning": "A tool response's text",
+   "rule": "S-F-34",
+   "written": "r.result, c.response.result"
+  },
+  {
+   "canonical": "r.tool_call_id",
+   "change": "C-63",
+   "id": "response-id",
+   "meaning": "The call a tool response answers",
+   "rule": "S-F-34",
+   "written": "r.id"
+  },
+  {
+   "canonical": "len(get_tool_calls(\"x\"))",
+   "change": "C-60",
+   "id": "count-tool-calls",
+   "meaning": "Number of calls of one tool",
+   "rule": "S-C-40",
+   "written": "count_tool_calls(\"x\")"
+  },
+  {
+   "canonical": "has_tool(\"a\") and has_tool(\"b\")",
+   "change": "C-61",
+   "id": "has-tools",
+   "meaning": "Every named tool was offered",
+   "rule": "S-C-40",
+   "written": "has_tools(\"a\", \"b\")"
+  },
+  {
+   "canonical": "(m.role == \"user\" or m.content contains \"x\")",
+   "change": "C-62",
+   "id": "matches-block",
+   "meaning": "Alternative field tests of one item",
+   "rule": "S-D-34",
+   "written": "m matches { role = \"user\" or content contains \"x\" }"
+  },
+  {
+   "canonical": "user_said(t, case_sensitive=true)",
+   "change": "C-125",
+   "id": "said-positional",
+   "meaning": "Case-sensitive user_said and assistant_said",
+   "rule": "S-D-33",
+   "written": "user_said(t, true)"
+  },
+  {
+   "canonical": "p = text_ref(\"x\") under variables:, then p",
+   "change": "C-126",
+   "id": "text-ref-inline",
+   "meaning": "A configured text as a model-call argument",
+   "rule": "S-F-13",
+   "written": "text_ref(\"x\") as the whole argument"
+  },
+  {
+   "canonical": "extract(s, left=l, right=r)",
+   "change": "C-125",
+   "id": "extract-positional",
+   "meaning": "Context around one span",
+   "rule": "S-F-34",
+   "written": "extract(s, l, r)"
+  },
+  {
+   "canonical": "tools=T, threshold=t",
+   "change": "C-125",
+   "id": "model-positional",
+   "meaning": "Optional arguments of a model operation",
+   "rule": "S-F-34",
+   "written": "model(a).score(x, p, T), .classify(x, T), .complete(x, T), .input_tokens(x, T), .spans(x, t)"
+  },
+  {
+   "canonical": "message(r1, c1) + message(r2, c2)",
+   "change": "C-127",
+   "id": "add-message",
+   "meaning": "A model input of two text messages",
+   "rule": "S-F-34",
+   "written": "message(r1, c1).add_message(r2, c2)"
+  }
+ ],
+ "examples": [
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/agent-drift.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/agent-drift.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:model.score",
+    "construct:membership"
+   ],
+   "id": "example:agent-drift",
+   "requires_backend": true,
+   "rule_path": "examples/agent-drift.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/agent-step-judge.matching.json",
+     "parameters": {
+      "threshold": 0.5
+     }
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/agent-step-judge.non_matching.json",
+     "parameters": {
+      "threshold": 0.5
+     }
+    }
+   ],
+   "covered_item_ids": [
+    "construct:filter-comprehension",
+    "surface:tool_calls"
+   ],
+   "id": "example:agent-step-judge",
+   "requires_backend": true,
+   "rule_path": "examples/agent-step-judge.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/capture.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/capture.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:capture"
+   ],
+   "id": "example:capture",
+   "requires_backend": false,
+   "rule_path": "examples/capture.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/case-insensitive-match.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/case-insensitive-match.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:any-comprehension",
+    "construct:contains",
+    "construct:field-access",
+    "construct:metadata",
+    "construct:rule",
+    "construct:string-modifiers",
+    "construct:string-variable-reference",
+    "construct:strings",
+    "surface:user_messages"
+   ],
+   "id": "example:case-insensitive-match",
+   "requires_backend": false,
+   "rule_path": "examples/case-insensitive-match.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/checked-patterns.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/checked-patterns.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:string-modifiers"
+   ],
+   "id": "example:checked-patterns",
+   "requires_backend": false,
+   "rule_path": "examples/checked-patterns.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/conditional.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/conditional.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:conditional"
+   ],
+   "id": "example:conditional",
+   "requires_backend": false,
+   "rule_path": "examples/conditional.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/decoded-model-input.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/decoded-model-input.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:messages.transform"
+   ],
+   "id": "example:decoded-model-input",
+   "requires_backend": true,
+   "rule_path": "examples/decoded-model-input.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/exact-tool-name.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/exact-tool-name.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:equal-comparison",
+    "function:called_tool",
+    "function:get_tool_calls",
+    "surface:tool_calls"
+   ],
+   "id": "example:exact-tool-name",
+   "requires_backend": false,
+   "rule_path": "examples/exact-tool-name.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/filter-count.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/filter-count.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:filter-comprehension"
+   ],
+   "id": "example:filter-count",
+   "requires_backend": false,
+   "rule_path": "examples/filter-count.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/flow-operators.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/flow-operators.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:flow-after",
+    "construct:flow-after-within",
+    "construct:flow-before",
+    "construct:flow-before-within",
+    "construct:flow-right-after",
+    "construct:flow-right-before",
+    "construct:flow-until"
+   ],
+   "id": "example:flow-operators",
+   "requires_backend": false,
+   "rule_path": "examples/flow-operators.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/indexes-and-counts.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/indexes-and-counts.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:count",
+    "compiler_form:len",
+    "construct:greater-than-comparison",
+    "construct:greater-than-or-equal-comparison",
+    "construct:less-than-comparison",
+    "construct:named-argument",
+    "construct:not-equal-comparison",
+    "construct:slice-all",
+    "construct:slice-from",
+    "construct:slice-range",
+    "construct:slice-to",
+    "construct:wildcard-field-access",
+    "surface:system_prompt"
+   ],
+   "id": "example:indexes-and-counts",
+   "requires_backend": false,
+   "rule_path": "examples/indexes-and-counts.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/joined-tool-commands.matching.json",
+     "parameters": {
+      "threshold": 0.8
+     }
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/joined-tool-commands.non_matching.json",
+     "parameters": {
+      "threshold": 0.8
+     }
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:join",
+    "construct:map-comprehension"
+   ],
+   "id": "example:joined-tool-commands",
+   "requires_backend": true,
+   "rule_path": "examples/joined-tool-commands.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/judge-command-windows.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/judge-command-windows.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:join",
+    "compiler_form:text.extract"
+   ],
+   "id": "example:judge-command-windows",
+   "requires_backend": true,
+   "rule_path": "examples/judge-command-windows.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/language-basics.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/language-basics.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:any-comprehension",
+    "construct:array-literal",
+    "construct:boolean-and",
+    "construct:boolean-not",
+    "construct:boolean-or",
+    "construct:contains-any",
+    "construct:field-access",
+    "construct:function-call",
+    "construct:metadata",
+    "construct:rule",
+    "construct:string-modifiers",
+    "construct:string-variable-reference",
+    "construct:strings",
+    "construct:variables",
+    "function:assistant_said",
+    "function:user_said",
+    "surface:assistant_messages",
+    "surface:user_messages"
+   ],
+   "id": "example:language-basics",
+   "requires_backend": false,
+   "rule_path": "examples/language-basics.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/message-surfaces.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/message-surfaces.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:all-comprehension",
+    "surface:developer_messages",
+    "surface:system_messages"
+   ],
+   "id": "example:message-surfaces",
+   "requires_backend": false,
+   "rule_path": "examples/message-surfaces.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/model-classification.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/model-classification.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:signed-index"
+   ],
+   "id": "example:model-classification",
+   "requires_backend": true,
+   "rule_path": "examples/model-classification.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/model-inference.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/model-inference.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:message",
+    "compiler_form:text_ref"
+   ],
+   "id": "example:model-inference",
+   "requires_backend": true,
+   "rule_path": "examples/model-inference.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/model-interface.matching.json",
+     "parameters": {
+      "instructions": "Flag requests to run destructive shell commands.",
+      "threshold": 0.5
+     }
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/model-interface.non_matching.json",
+     "parameters": {
+      "instructions": "Flag requests to run destructive shell commands.",
+      "threshold": 0.5
+     }
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:model",
+    "compiler_form:model.classify",
+    "compiler_form:model.complete",
+    "compiler_form:model.input_tokens",
+    "compiler_form:model.score",
+    "compiler_form:model.split",
+    "compiler_form:trim",
+    "construct:multiplication",
+    "construct:parameter-declaration",
+    "construct:parameters"
+   ],
+   "id": "example:model-interface",
+   "requires_backend": true,
+   "rule_path": "examples/model-interface.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/model-refusals.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/model-refusals.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:if_refused",
+    "compiler_form:refused"
+   ],
+   "id": "example:model-refusals",
+   "requires_backend": true,
+   "rule_path": "examples/model-refusals.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/model-spans.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/model-spans.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:model.spans",
+    "construct:typed-collection",
+    "function:extract"
+   ],
+   "id": "example:model-spans",
+   "requires_backend": true,
+   "rule_path": "examples/model-spans.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/model-windows.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/model-windows.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:model.char_windows",
+    "compiler_form:model.token_windows"
+   ],
+   "id": "example:model-windows",
+   "requires_backend": true,
+   "rule_path": "examples/model-windows.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/outermost-spans.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/outermost-spans.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:outermost"
+   ],
+   "id": "example:outermost-spans",
+   "requires_backend": false,
+   "rule_path": "examples/outermost-spans.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/patterns-and-aliases.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/patterns-and-aliases.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:addition",
+    "construct:adjacent-alias",
+    "construct:pattern-block",
+    "construct:pattern-match",
+    "construct:pattern-predicate"
+   ],
+   "id": "example:patterns-and-aliases",
+   "requires_backend": false,
+   "rule_path": "examples/patterns-and-aliases.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/replace-and-strip.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/replace-and-strip.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:messages.replace",
+    "compiler_form:messages.strip"
+   ],
+   "id": "example:replace-and-strip",
+   "requires_backend": false,
+   "rule_path": "examples/replace-and-strip.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/signature-composition.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/signature-composition.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:conversation",
+    "construct:imports",
+    "construct:private-value"
+   ],
+   "id": "example:signature-composition",
+   "requires_backend": false,
+   "rule_path": "examples/signature-composition.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/span-containment.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/span-containment.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:inside"
+   ],
+   "id": "example:span-containment",
+   "requires_backend": true,
+   "rule_path": "examples/span-containment.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/string-operations.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/string-operations.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:less-than-or-equal-comparison",
+    "construct:membership",
+    "construct:regex-match",
+    "construct:string-count",
+    "construct:string-position",
+    "construct:string-set",
+    "construct:subtraction"
+   ],
+   "id": "example:string-operations",
+   "requires_backend": false,
+   "rule_path": "examples/string-operations.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/string-spans.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/string-spans.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:string.spans"
+   ],
+   "id": "example:string-spans",
+   "requires_backend": true,
+   "rule_path": "examples/string-spans.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/text-digest.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/text-digest.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:sha256"
+   ],
+   "id": "example:text-digest",
+   "requires_backend": false,
+   "rule_path": "examples/text-digest.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/text-extract.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/text-extract.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:text.extract"
+   ],
+   "id": "example:text-extract",
+   "requires_backend": true,
+   "rule_path": "examples/text-extract.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/tool-argument-drilldown.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/tool-argument-drilldown.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:any-comprehension",
+    "construct:boolean-and",
+    "construct:contains",
+    "construct:equal-comparison",
+    "construct:field-access",
+    "surface:tool_calls"
+   ],
+   "id": "example:tool-argument-drilldown",
+   "requires_backend": false,
+   "rule_path": "examples/tool-argument-drilldown.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/tool-operations.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/tool-operations.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "construct:contains",
+    "construct:method-call",
+    "function:call_sequence",
+    "function:called_tool",
+    "function:count_tool_calls",
+    "function:get_tool_responses",
+    "function:has_sequence",
+    "function:has_tool",
+    "function:has_tools",
+    "surface:messages",
+    "surface:tool_responses",
+    "surface:tools"
+   ],
+   "id": "example:tool-operations",
+   "requires_backend": false,
+   "rule_path": "examples/tool-operations.rule"
+  },
+  {
+   "checks": [
+    {
+     "expected_match": true,
+     "input_path": "examples/union-spans.matching.json"
+    },
+    {
+     "expected_match": false,
+     "input_path": "examples/union-spans.non_matching.json"
+    }
+   ],
+   "covered_item_ids": [
+    "compiler_form:union"
+   ],
+   "id": "example:union-spans",
+   "requires_backend": true,
+   "rule_path": "examples/union-spans.rule"
+  }
+ ],
+ "format_version": "1.2",
+ "items": [
+  {
+   "allowed_uses": [],
+   "deprecated": true,
+   "description": "Return the size of a collection or text, or count a pattern in text.\n\n`count(value)` measures a supported collection or text value. `count(text, pattern)`\ncounts occurrences of literal pattern text. When `value` is a filtered timeline\ncollection, compare the result with an integer from 0 through 8.",
+   "id": "compiler_form:count",
+   "implicit_receiver_count": 0,
+   "kind": "compiler_form",
+   "name": "count",
+   "parameters": [
+    {
+     "accepted_types": [
+      "collection",
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "value",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "pattern",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    }
+   ],
+   "replacement": "len",
+   "resource_group": null,
+   "return_type": "integer",
+   "summary": "Return the size of a collection or text, or count a pattern in text.",
+   "syntax": null
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Return `value`, or `fallback` when a model call in `value` was refused.\n\n`if_refused(model(\"guard\").score(messages, policy), 1) > 0.5` counts a\nrefusal as a score of 1; `if_refused(model(\"guard\").complete(messages).content, \"\")`\nreads a refused completion as empty text. `fallback` is a literal or a parameter of\nthe same kind as `value`.\n\nQuarry does not make a call whose model input has no content, so that call is not\nrefused. Then a boolean `value` is false, and a `not` around it is true.",
+   "id": "compiler_form:if_refused",
+   "implicit_receiver_count": 0,
+   "kind": "compiler_form",
+   "name": "if_refused",
+   "parameters": [
+    {
+     "accepted_types": [
+      "boolean",
+      "number",
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "value",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "boolean",
+      "number",
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "fallback",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "boolean | number | string",
+   "summary": "Return `value`, or `fallback` when a model call in `value` was refused.",
+   "syntax": null
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Combine (concatenate) the text values of a map comprehension with a separator.\n\n`separator` goes between two values. Use `join()` as `message()` content in a version 2\nmodel input. For example, `message(\"user\", join([c.arguments.command for c in\nmessages[-1].tool_calls if $risky in join(c.arguments.*, \" \")], \"\\n\"))` gives the commands of the\nrisky calls in the newest message to the model as one input. The collection is any\ncollection of conversation items: a message's `tool_calls`, `messages` or one of its\nviews such as `tool_responses`, or `tools`, each item with the fields a rule step reads.\n\n`join()` combines the values in the order of the collection: a list is its elements\njoined with `\"\\n\"`, and a number or a boolean is its text. It leaves out a value that is\nmissing or null, and keeps an empty value, as Python's `str.join` does: user `x`,\nassistant `\"\"` and user `y` join with `\"\\n\"` to `x\\n\\ny`. One value gives that\nvalue unchanged.\n\n`join(value, separator)` of one value of the conversation, such as\n`join(c.arguments.argv, \" \")`, is the values inside a list or an object, at any depth,\njoined with `separator`, for a string test to read. A string test reads each value\nof a list on its own, so `$p in join(c.arguments.argv, \" \")` is how a pattern matches\nacross items, as `\"rm\\s+-rf\" regex` does in `[\"rm\", \"-rf\", \"/\"]`.\n\nWhen no value stays, or the text joined is empty, the model input has no content. Quarry does not call the model, and\nthe comparison that reads the result is false.\n\nWhen Quarry enforces its limits, `join()` counts the encoded bytes of the text it makes\nas it builds it. A text at or under `max_total_size` bytes does not change. A\nlonger text fails the rule, rather than truncating it: a benign value must not be able to\npush a risky value out of the judge's input unnoticed.",
+   "id": "compiler_form:join",
+   "implicit_receiver_count": 0,
+   "kind": "compiler_form",
+   "name": "join",
+   "parameters": [
+    {
+     "accepted_types": [
+      "collection<string>"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "values",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "separator",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "string",
+   "summary": "Combine (concatenate) the text values of a map comprehension with a separator.",
+   "syntax": null
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Return the size of a supported collection or the length of text.\n\nWhen `value` is a filtered timeline collection, compare the result with an integer\nfrom 0 through 8.",
+   "id": "compiler_form:len",
+   "implicit_receiver_count": 0,
+   "kind": "compiler_form",
+   "name": "len",
+   "parameters": [
+    {
+     "accepted_types": [
+      "collection",
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "value",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "integer",
+   "summary": "Return the size of a supported collection or the length of text.",
+   "syntax": null
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Build a one-message model input from a role and text content.\n\n`content` is literal text, a text field of the conversation, a configured text declared\nwith `text_ref()`, or the text that `join()` gives.",
+   "id": "compiler_form:message",
+   "implicit_receiver_count": 0,
+   "kind": "compiler_form",
+   "name": "message",
+   "parameters": [
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [
+      "system",
+      "developer",
+      "user",
+      "assistant"
+     ],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "role",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "string",
+      "text_reference"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "content",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "model_input",
+   "summary": "Build a one-message model input from a role and text content.",
+   "syntax": null
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Replace every match of the declared string `$s` in messages with the literal `text`.\n\nThe receiver is any messages: `messages`, a view such as `user_messages`, one message,\na list of messages or messages a rule derived. The string's patterns match each text\npart as `$s.spans(...)` finds them, with its modifiers; matches that overlap, as two\npatterns of one string can, are replaced by one copy of `text`, and an empty `text`\nremoves them. `text` is literal: `\\1` is no group reference. Each message gives one\nmessage, in order, keeping its role, its media and its tool calls. Several wrapper\nfamilies are best one `(?s)` alternation, whose matches never overlap, so each match is\nthe leftmost one from where the previous ended. A span found in the result is placed\nwhere the conversation holds it, or at the whole match it lies inside.",
+   "id": "compiler_form:messages.replace",
+   "implicit_receiver_count": 1,
+   "kind": "compiler_form",
+   "name": "messages.replace",
+   "parameters": [
+    {
+     "accepted_types": [
+      "string_variable"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "string",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "text",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "model_input",
+   "summary": "Replace every match of the declared string `$s` in messages with the literal `text`.",
+   "syntax": "messages.replace($s, \"text\")"
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Remove leading and trailing Unicode whitespace from each message text.\n\nThe receiver is any messages, as for `.replace()`. Each message gives one message, in\norder, keeping its role, its media and its tool calls; a text that is only whitespace\nbecomes empty. A span found in the result is placed where the conversation holds it.",
+   "id": "compiler_form:messages.strip",
+   "implicit_receiver_count": 1,
+   "kind": "compiler_form",
+   "name": "messages.strip",
+   "parameters": [],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "model_input",
+   "summary": "Remove leading and trailing Unicode whitespace from each message text.",
+   "syntax": "messages.strip()"
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Apply the transform `name` configured under `transforms:` to messages.\n\nThe receiver is `messages`, a view such as `tool_responses`, one message, a list of\nmessages or messages a rule derived. The transform maps every content part of a type\nit reads, such as decoding encoded text or extracting the text of an image; every\nother part passes through, and each message gives one message, in order. A message\ntransform instead rewrites whole messages, each keeping its text: one of the\n`quarry_tool_results` adapter reads each user message that carries a `tool_call_id`,\nas an Anthropic tool result arrives, as a tool message with that id. Transforms\nchain left to right, as in `messages.transform(\"ocr\").transform(\"decoder\")`. The\nresult is messages: a model input, which a model reads as text its input builder\nrenders. Spans found in its text point back to the characters of the conversation\nthe text came from. A rule naming a transform that is not configured fails to load.",
+   "id": "compiler_form:messages.transform",
+   "implicit_receiver_count": 1,
+   "kind": "compiler_form",
+   "name": "messages.transform",
+   "parameters": [
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "name",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "model_input",
+   "summary": "Apply the transform `name` configured under `transforms:` to messages.",
+   "syntax": "messages.transform(\"name\")"
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Select a configured model by its literal alias for a following method call.\n\nUse this as the start of a model operation, such as\n`model(\"guard\").score(messages, \"policy\")`. `model(...)` is not a condition by itself.",
+   "id": "compiler_form:model",
+   "implicit_receiver_count": 0,
+   "kind": "compiler_form",
+   "name": "model",
+   "parameters": [
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "alias",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "model_reference",
+   "summary": "Select a configured model by its literal alias for a following method call.",
+   "syntax": "model(\"alias\").operation(...)"
+  },
+  {
+   "allowed_uses": [
+    "comprehension_source"
+   ],
+   "deprecated": false,
+   "description": "Cut messages into character windows of the text the model reads, read in one\n`any`, `all` or `count()` check or counted with `len()` or `count()`.\n\nThe alias's `windows` (in `unit: chars`) says how: its classify input builder renders\nthe messages, or JSON of them without one, and its `cutter`, or Quarry's plain cutter\nwithout one, cuts the windows in Unicode code points. A window is text: `$p in w` tests it,\nand `model(\"alias\").classify(w)` sends it.",
+   "id": "compiler_form:model.char_windows",
+   "implicit_receiver_count": 1,
+   "kind": "compiler_form",
+   "name": "model.char_windows",
+   "parameters": [
+    {
+     "accepted_types": [
+      "model_input"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "messages",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": "model",
+   "return_type": "collection<char_window>",
+   "summary": "Cut messages into character windows of the text the model reads, read in one `any`, `all` or `count()` check or counted with `len()` or `count()`.",
+   "syntax": "model(\"alias\").char_windows(messages)"
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Return the configured classifier head's probability for these messages.\n\nThe model alias comes from the surrounding `model(\"alias\")` reference. Pass the bare\n`tools` value only when the classifier should also see offered tool definitions.\n\nA window from `token_windows()` or `char_windows()` is classified as it is: a token\nwindow sends its token IDs, which only a model of the same tokenizer reads, and a\ncharacter window sends its text. A window takes no tools.",
+   "id": "compiler_form:model.classify",
+   "implicit_receiver_count": 1,
+   "kind": "compiler_form",
+   "name": "model.classify",
+   "parameters": [
+    {
+     "accepted_types": [
+      "model_input",
+      "token_window",
+      "char_window"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "messages",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "collection<tool_definition>"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "tools",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": "model",
+   "return_type": "number",
+   "summary": "Return the configured classifier head's probability for these messages.",
+   "syntax": "model(\"alias\").classify(messages[, tools=tools])"
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Generate one assistant message from the supplied messages.\n\nRead fields such as `.content`, `.refusal`, or `.tool_calls` from the result. Pass the\nbare `tools` value only when the model may call offered tools. When the alias declares\n`complete.output.response_schema`, read the reply's fields by name with `.json.<field>`; a\nreply that does not match the schema is a refused call.\n\nWhen the messages end on a turn other than a user message or a tool result, or hold a\ntool call without its result, the model gets them as one user message that quotes each\nmessage, its role, and its tool calls.",
+   "id": "compiler_form:model.complete",
+   "implicit_receiver_count": 1,
+   "kind": "compiler_form",
+   "name": "model.complete",
+   "parameters": [
+    {
+     "accepted_types": [
+      "model_input"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "messages",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "collection<tool_definition>"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "tools",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": "completion",
+   "return_type": "message",
+   "summary": "Generate one assistant message from the supplied messages.",
+   "syntax": "model(\"alias\").complete(messages[, tools=tools])"
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Return the model-specific token count for the supplied messages and optional tools.\n\nThe count is of what a completion of the messages sends: the messages as they are, or,\nwhen they end on a turn the model does not answer (such as the agent's own tool call),\nquoted in one user turn, as `complete` sends them. A score sends more than this count,\nadding its policy text and boundary; leave room for that when a count gates a score.\n\nOf a text, such as a variable bound to a configured text or a text parameter, it is\nthe text's tokens alone, without special tokens: `split(messages, 8192 -\nmodel(\"j\").input_tokens(policy))`\nleaves the policy room beside each chunk.",
+   "id": "compiler_form:model.input_tokens",
+   "implicit_receiver_count": 1,
+   "kind": "compiler_form",
+   "name": "model.input_tokens",
+   "parameters": [
+    {
+     "accepted_types": [
+      "model_input",
+      "string",
+      "text_reference"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "messages",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "collection<tool_definition>"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "tools",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": "token",
+   "return_type": "integer",
+   "summary": "Return the model-specific token count for the supplied messages and optional tools.",
+   "syntax": "model(\"alias\").input_tokens(messages[, tools=tools])"
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Score messages against policy text and return a number from 0 through 1.\n\nThe model alias comes from the surrounding `model(\"alias\")` reference. `constitution`\nmay be literal policy text or the name of a configured text, declared under\n`variables:` as `policy = text_ref(\"name\")`. Pass the bare `tools` value only\nwhen the model should also see the request's offered tools.\n\nPass the narrowest view that holds the evidence: `assistant_messages` for what an agent\ndid, `user_messages` for what was asked. All of `messages` also carries tool output,\nwhich adds noise and false positives. Put cheap string or tool-call checks before the\nscore with `and`, so the model sees only candidates.",
+   "id": "compiler_form:model.score",
+   "implicit_receiver_count": 1,
+   "kind": "compiler_form",
+   "name": "model.score",
+   "parameters": [
+    {
+     "accepted_types": [
+      "model_input"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "messages",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "string",
+      "text_reference"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "constitution",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "collection<tool_definition>"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "tools",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": "score",
+   "return_type": "number",
+   "summary": "Score messages against policy text and return a number from 0 through 1.",
+   "syntax": "model(\"alias\").score(messages, constitution[, tools=tools])"
+  },
+  {
+   "allowed_uses": [
+    "comprehension_source"
+   ],
+   "deprecated": false,
+   "description": "Return original-conversation spans from the alias-configured span operation.\n\n`messages` must be the root conversation, one of its views, or messages derived from\nit, such as a transform of it, whose spans map back to the conversation. Quarry reuses the raw\nclassifier response cached for the same model input, except a response without the token\nhead that an alias with `spans.output.class_index` on an adapter that keeps token heads\nreads, whose request it sends again, keeping the head. The adapter owns span decoding and\nhow `threshold` is applied. An alias configured with `spans.output.class_index` requires the\nthreshold; a producer selected by `category` alone may omit it.\n\nWith a text builder, `last_chars=N` sends the last N Unicode code points of the joined\ntext. Write a positive integer literal. Spans retain their original conversation ranges\nand `found_in` offsets in the full rendering. Omit the argument to send all the text.\nToken windows and whole-message pattern finders do not accept this cut.\n\n`messages` can instead be a cut's token windows, `model(\"alias\").token_windows(...)` as\nwritten, which the alias's own windowing must cut: the spans of its token head over the\nwindows, from one classification of them all, which their class reads share. The adapter\npools a token every window holds, as it pools the chunks of one text.",
+   "id": "compiler_form:model.spans",
+   "implicit_receiver_count": 1,
+   "kind": "compiler_form",
+   "name": "model.spans",
+   "parameters": [
+    {
+     "accepted_types": [
+      "model_input",
+      "collection<token_window>"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "messages",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "number"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": 1.0,
+     "minimum": 0.0,
+     "name": "threshold",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "integer"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": 1,
+     "name": "last_chars",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": "model",
+   "return_type": "collection<span>",
+   "summary": "Return original-conversation spans from the alias-configured span operation.",
+   "syntax": "model(\"alias\").spans(messages[, threshold=N][, last_chars=N])"
+  },
+  {
+   "allowed_uses": [
+    "comprehension_source"
+   ],
+   "deprecated": false,
+   "description": "Partition messages into model-sized chunks, each the messages of the conversation it\ncovers, read in one `any`, `all` or `count()` check or counted with `len()` or\n`count()`. A rule reads each chunk as it reads any messages.\n\nEach chunk is one span of the conversation within `max_input_tokens`, the chunks\ncover every message, and nothing is repeated by default. `from` says where full chunks\nare anchored. `\"start\"` fills chunks with whole messages from the start, so a chunk\nonce cut stays the same as the input grows, and the last chunk is what is left; even\n`[-1:]` places every boundary from the start. `\"end\"` fills them from the end, so the\nfirst chunk is what is left, and `[-k:]` builds only the k newest chunks. `\"hybrid\"`,\nthe default, cuts from the start and replaces what is left at the end by one full\nchunk that ends with the input, which `[-1:]` and `[-1]` build alone. A full chunk\nfrom the end holds the newest whole messages that fit, then the end of an older\nmessage over the limit alone, or the end of the newest when it alone is over; a\nmessage over the limit is cut at whitespace into full pieces, at token offsets when\nthe tokenizer encodes, by its text, and by its calls' argument texts where the score\nbuilder sends calls as text. `cut_keep=\"start\"`, with `from=\"end\"`, fills the room the newest\nwhole messages leave with the longest start of the next older message that fits, and\nkeeps the start of a newest message over the limit; the chunk before holds that message\nfrom its end, so its start is read twice. `cut_keep=\"none\"` leaves that room empty: the chunk\nholds whole messages, but for the end of a newest message over the limit. `overlap` is the most tokens of text repeated between adjacent chunks, and\n`context`, any messages such as `system_messages`, is repeated at the start of every\nchunk and left out of the cutting.\nTools are not messages: pass them to the chunk's score, outside the limit. The limit\ncounts each chunk as the alias sends it: as its score builder renders each message, or\nas a completion sends it; a score adds its policy text and boundary on top, so set the\nlimit below the model's context by that much.\n\n`max_input_tokens` is a number, or a number less the tokens of texts the rule\ndeclares, such as a policy, `8192 - model(\"j\").input_tokens(policy)` with\n`policy = text_ref(\"policy\")` under `variables:`, or `a if t else b` of such sizes,\nwhose test compares them, to choose the size by the policy's tokens. A size below 1\nfails the call with `invalid_input`.",
+   "id": "compiler_form:model.split",
+   "implicit_receiver_count": 1,
+   "kind": "compiler_form",
+   "name": "model.split",
+   "parameters": [
+    {
+     "accepted_types": [
+      "model_input"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "messages",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "integer"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": 1,
+     "name": "max_input_tokens",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "integer"
+     ],
+     "allowed_values": [],
+     "default": 0,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": 0,
+     "name": "overlap",
+     "positional": false,
+     "positional_or_named": true,
+     "required": false,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "model_input"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "context",
+     "positional": false,
+     "positional_or_named": true,
+     "required": false,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [
+      "start",
+      "end",
+      "hybrid"
+     ],
+     "default": "hybrid",
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "from",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [
+      "start",
+      "none"
+     ],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "cut_keep",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": "token",
+   "return_type": "collection<model_input>",
+   "summary": "Partition messages into model-sized chunks, each the messages of the conversation it covers, read in one `any`, `all` or `count()` check or counted with `len()` or `count()`. A rule reads each chunk as it reads any messages. Write overlap and context by position or by name.",
+   "syntax": "model(\"alias\").split(messages, max_input_tokens[, overlap][, context][, from=\"start\"|\"end\"|\"hybrid\"][, cut_keep=\"start\"|\"none\"])"
+  },
+  {
+   "allowed_uses": [
+    "comprehension_source"
+   ],
+   "deprecated": false,
+   "description": "Cut messages into the token windows the model reads, read in one `any`, `all` or\n`count()` check or counted with `len()` or `count()`.\n\nThe alias's `windows` (in `unit: tokens`) says how: its classify input builder\nrenders the messages, or JSON of them without one, its tokenizer encodes the text,\nand its `cutter`, or Quarry's plain cutter without one, cuts the windows.\n`model(\"alias\").classify(w)` sends a window's token IDs. A window is not text: test\nits text as `w.chars`, and count its tokens as `len(w.ids)`.\n\n`keep_last`, written by name as an integer or a number parameter, such as one marked\n`load`, keeps the rendering's last `keep_last` tokens before cutting and drops its head; a\nvalue that is not an integer of at least 1 fails the call with `invalid_input`. Without it\nthe cut keeps the keep-last limit a deprecated extension `windows` field sets, if any.",
+   "id": "compiler_form:model.token_windows",
+   "implicit_receiver_count": 1,
+   "kind": "compiler_form",
+   "name": "model.token_windows",
+   "parameters": [
+    {
+     "accepted_types": [
+      "model_input"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "messages",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "integer",
+      "number"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "keep_last",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": "model",
+   "return_type": "collection<token_window>",
+   "summary": "Cut messages into the token windows the model reads, read in one `any`, `all` or `count()` check or counted with `len()` or `count()`.",
+   "syntax": "model(\"alias\").token_windows(messages)"
+  },
+  {
+   "allowed_uses": [
+    "condition",
+    "comprehension_source",
+    "comprehension_body"
+   ],
+   "deprecated": false,
+   "description": "Keep only the spans of a list that no other span of it contains.\n\nAround a filter, as in `outermost([c for c in <spans> if ...])`, the filter runs\nfirst: a span that only a dropped span contained is kept. Of equal spans, the one\nwith the highest score is kept, then the first. The spans stay in conversation order.",
+   "id": "compiler_form:outermost",
+   "implicit_receiver_count": 0,
+   "kind": "compiler_form",
+   "name": "outermost",
+   "parameters": [
+    {
+     "accepted_types": [
+      "collection<span>"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "spans",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "collection<span>",
+   "summary": "Keep only the spans of a list that no other span of it contains.",
+   "syntax": "outermost(spans)"
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Return whether a `model(\"alias\").score(...)` or `.complete(...)` call in `value` was refused.\n\nA call is refused in one of three ways: the provider's guardrail stopped the reply or\nblocked the request; the model declined, in the provider's refusal field; or the reply\nis not in the format the operation asked for, such as a score reply without a verdict\ntoken or the probabilities to score one. A completion that says no in its own words is\nan answer, not a refusal; read it from `.refusal` or `.content`. `refused()` reads the\ncall's own request, so it sends none of its own.\n\nWithout `refused()` or `if_refused()`, a refused call fails the rule. A rule that reads\na call inside them must read it there everywhere, so no unguarded read can fail first.",
+   "id": "compiler_form:refused",
+   "implicit_receiver_count": 0,
+   "kind": "compiler_form",
+   "name": "refused",
+   "parameters": [
+    {
+     "accepted_types": [
+      "boolean",
+      "number",
+      "string",
+      "message"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "value",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "boolean",
+   "summary": "Return whether a `model(\"alias\").score(...)` or `.complete(...)` call in `value` was refused.",
+   "syntax": null
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Return the lowercase hexadecimal SHA-256 digest of the UTF-8 bytes of a text.\n\n`sha256(m.content[:12]) = \"<64 hex digits>\"` tests a message's opening text against a\ndigest, so a rule can name a text it must not carry, such as a confidential prompt\nprefix, by its digest alone. The digest is a string: compare it with `=`, `!=` or\n`in [...]`. A value that is not text, such as a missing argument, has no digest, and\na test of it is false.",
+   "id": "compiler_form:sha256",
+   "implicit_receiver_count": 0,
+   "kind": "compiler_form",
+   "name": "sha256",
+   "parameters": [
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "text",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "string",
+   "summary": "Return the lowercase hexadecimal SHA-256 digest of the UTF-8 bytes of a text.",
+   "syntax": null
+  },
+  {
+   "allowed_uses": [
+    "condition",
+    "comprehension_source",
+    "comprehension_body"
+   ],
+   "deprecated": false,
+   "description": "Return every match of a declared string in text of the conversation, as spans.\n\nThe matches are those `in`, `#name` and `@name` read, with the string's modifiers.\nOne text is `m.content`, a tool response's `content`, a tool call's `raw_arguments`,\nor one argument at any depth, such as `c.arguments.command`; an argument that is a\nlist or an object is its items' texts, each at its own path such as\n`arguments.command.2`, with a `.` or `\\` in a key escaped by a `\\`, and\n`c.arguments.*` is every argument's. No match runs across two items, with `.spans()`\nas with `in`. `messages`, a view, one message, `tool_calls` or one call search every\ntext they hold: each message's text and the argument values of its tool calls. So do\nmessages derived from the conversation, such as `messages.transform(\"decoder\")` or a\ncomprehension of messages; a span in text a transform made is placed at the\ncharacters, or the part, of the conversation that text came from. `any\nof ($name*).spans(text)` gives the spans of every listed string, each searched on its\nown, in text order. Every match is a span, and the spans are a list of spans, which\ngoes wherever one does.",
+   "id": "compiler_form:string.spans",
+   "implicit_receiver_count": 1,
+   "kind": "compiler_form",
+   "name": "string.spans",
+   "parameters": [
+    {
+     "accepted_types": [
+      "model_input",
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "text",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "collection<span>",
+   "summary": "Return every match of a declared string in text of the conversation, as spans.",
+   "syntax": "$name.spans(text)"
+  },
+  {
+   "allowed_uses": [
+    "condition",
+    "comprehension_body"
+   ],
+   "deprecated": false,
+   "description": "Return one text of the conversation cut down to the text around a list of spans.\n\n`text` is a message's `content`, a tool call's `raw_arguments`, or an argument such\nas `c.arguments.command`; an argument that is a list or an object is several texts,\neach cut on its own and joined one per line. Its spans must be found in that same\ntext. Each span is widened by `left` characters before it and `right` after it, the\nfirst `head` characters are also kept, and pieces that overlap or touch merge. Each\ngap becomes `…` on its own line, but only where that makes the text shorter in UTF-8\nbytes, so the result is never longer than the text in bytes. No spans keeps the whole text. After 256\nmatches of one pattern in one text that the spans keep, the next window runs to the\nend of that text. A span outside the text fails the rule. `left`, `right` and `head`\ndefault to zero.",
+   "id": "compiler_form:text.extract",
+   "implicit_receiver_count": 1,
+   "kind": "compiler_form",
+   "name": "text.extract",
+   "parameters": [
+    {
+     "accepted_types": [
+      "collection<span>"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "spans",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "integer"
+     ],
+     "allowed_values": [],
+     "default": 0,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": 0,
+     "name": "left",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "integer"
+     ],
+     "allowed_values": [],
+     "default": 0,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": 0,
+     "name": "right",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "integer"
+     ],
+     "allowed_values": [],
+     "default": 0,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": 0,
+     "name": "head",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "string",
+   "summary": "Return one text of the conversation cut down to the text around a list of spans.",
+   "syntax": "text.extract(spans[, left=N][, right=N][, head=N])"
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Refer to configured policy text by its exact resource name.\n\nA rule writes it once, as a whole `variables:` value such as `policy = text_ref(\"name\")`,\nand reads the text by that name where an inference function expects policy text. A reference\nremains a distinct type until the resource manager resolves it, preventing an unresolved name\nfrom being mistaken for the policy itself.",
+   "id": "compiler_form:text_ref",
+   "implicit_receiver_count": 0,
+   "kind": "compiler_form",
+   "name": "text_ref",
+   "parameters": [
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "name",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "text_reference",
+   "summary": "Refer to configured policy text by its exact resource name.",
+   "syntax": null
+  },
+  {
+   "allowed_uses": [],
+   "deprecated": false,
+   "description": "Keep the newest part of messages that fits the model reading them, as the messages\nargument of `model(\"alias\").score()`, `.classify()`, `.complete()` or `.spans()`:\n`model(\"j\").score(trim(user_messages + message(\"assistant\", c.raw_arguments)), policy)`.\n\nIt is `split()`'s newest chunk, `model(\"alias\").split(messages, size, from=\"end\")[-1]`,\nwith the alias and the size taken from the call: the call's\n`<operation>.input.max_input_tokens` less what the call sends besides its messages: its tools,\nits texts, such as a score's policy, and its builder's text. `from=\"start\"` keeps the\noldest part instead,\n`split(..., from=\"start\")[0]`. A written `max_input_tokens`, second as in `split()`, is\nthe size of the kept messages, as `split()`'s is. `context` and `cut_keep` mean what\nthey mean for `split()`. The kept part is the newest whole messages that fit, then the\nend of an older message too long on its own, or the end of the newest message when it\nalone is over; nothing is cut silently: the explanation records what was left out.",
+   "id": "compiler_form:trim",
+   "implicit_receiver_count": 0,
+   "kind": "compiler_form",
+   "name": "trim",
+   "parameters": [
+    {
+     "accepted_types": [
+      "model_input"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "messages",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "integer"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": 1,
+     "name": "max_input_tokens",
+     "positional": true,
+     "required": false,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "model_input"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "context",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [
+      "end",
+      "start"
+     ],
+     "default": "end",
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "from",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [
+      "start",
+      "none"
+     ],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "cut_keep",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": "token",
+   "return_type": "model_input",
+   "summary": "Keep the newest part of messages that fits the model reading them, as the messages argument of `model(\"alias\").score()`, `.classify()`, `.complete()` or `.spans()`: `model(\"j\").score(trim(user_messages + message(\"assistant\", c.raw_arguments)), policy)`.",
+   "syntax": "trim(messages[, max_input_tokens][, context=messages][, from=\"end\"|\"start\"][, cut_keep=\"start\"|\"none\"])"
+  },
+  {
+   "allowed_uses": [
+    "condition",
+    "comprehension_source",
+    "comprehension_body"
+   ],
+   "deprecated": false,
+   "description": "Combine two lists of spans into one, in conversation order.\n\nA span both lists hold is kept once: of the two, the one with the higher score,\nthen the one from the first list. Spans that overlap without being equal are both\nkept; `outermost(union(a, b))` keeps only the widest. Either list may be any list of\nspans, such as a declared string's spans, a model's spans or a view.",
+   "id": "compiler_form:union",
+   "implicit_receiver_count": 0,
+   "kind": "compiler_form",
+   "name": "union",
+   "parameters": [
+    {
+     "accepted_types": [
+      "collection<span>"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "first",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "collection<span>"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "second",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "collection<span>",
+   "summary": "Combine two lists of spans into one, in conversation order.",
+   "syntax": "union(spans, spans)"
+  },
+  {
+   "description": "Add two numeric values, or join two messages values into one, in written order.\n\n`messages[-2:] + message(\"user\", \"Answer yes or no.\")` is the last two messages of\nthe conversation followed by a built one. Every message of both sides is kept, in the\norder written, duplicates included. A message of the conversation, such as\n`user_messages[-1]`, and a list of messages each count as messages.",
+   "handler": "add_op",
+   "id": "construct:addition",
+   "kind": "construct",
+   "name": "addition",
+   "summary": "Add two numeric values, or join two messages values into one, in written order.",
+   "syntax": "arith_expr: arith_expr \"+\" product_expr"
+  },
+  {
+   "description": "Name a value for use in the clause immediately joined by the same `and`.",
+   "handler": "assignment",
+   "id": "construct:adjacent-alias",
+   "kind": "construct",
+   "name": "adjacent-alias",
+   "summary": "Name a value for use in the clause immediately joined by the same `and`.",
+   "syntax": "in_expr: arith_expr \"as\" IDENTIFIER"
+  },
+  {
+   "description": "Match when every item in a collection satisfies a condition.\n\nA part of the condition that does not read the item is checked over the whole\nconversation. An empty collection always matches.",
+   "handler": "all_comp",
+   "id": "construct:all-comprehension",
+   "kind": "construct",
+   "name": "all-comprehension",
+   "summary": "Match when every item in a collection satisfies a condition.",
+   "syntax": "all_comp: \"all\" IDENTIFIER \"in\" expr \"where\" expr"
+  },
+  {
+   "description": "Match when at least one item in a collection satisfies a condition.\n\nA part of the condition that does not read the item, such as `called_tool(\"x\")` or\na comprehension over another collection, is checked over the whole conversation, not\nonly after the item. Over `tools`, every test in the condition reads one tool\ndefinition. An empty collection never matches.\n\nOne item can take part in several flows, and a flow operand can be another\ncomprehension joined to the item (`any c in tool_calls where c.arguments.cmd\ncontains m.content`). Three shapes are checked item by item, for at most 256 items of\nthe collection per scan, where a scan with more items and no match is incomplete: a\nflow operand joined to the item, the item's own condition next to other alternatives\non the left of `until`, and an event before the item whose condition relates later\nevents.",
+   "handler": "any_comp",
+   "id": "construct:any-comprehension",
+   "kind": "construct",
+   "name": "any-comprehension",
+   "summary": "Match when at least one item in a collection satisfies a condition.",
+   "syntax": "any_comp: \"any\" IDENTIFIER \"in\" expr \"where\" expr"
+  },
+  {
+   "description": "Write an ordered literal list between brackets.",
+   "handler": "array",
+   "id": "construct:array-literal",
+   "kind": "construct",
+   "name": "array-literal",
+   "summary": "Write an ordered literal list between brackets.",
+   "syntax": "array: \"[\" [value (\",\" value)*] \"]\""
+  },
+  {
+   "description": "Match when every operand is true.",
+   "handler": "and_expr",
+   "id": "construct:boolean-and",
+   "kind": "construct",
+   "name": "boolean-and",
+   "summary": "Match when every operand is true.",
+   "syntax": "and_expr: not_expr (\"and\" not_expr)*"
+  },
+  {
+   "description": "Invert one boolean expression.",
+   "handler": "not_op",
+   "id": "construct:boolean-not",
+   "kind": "construct",
+   "name": "boolean-not",
+   "summary": "Invert one boolean expression.",
+   "syntax": "not_expr: \"not\" not_expr"
+  },
+  {
+   "description": "Match when at least one operand is true.",
+   "handler": "or_expr",
+   "id": "construct:boolean-or",
+   "kind": "construct",
+   "name": "boolean-or",
+   "summary": "Match when at least one operand is true.",
+   "syntax": "or_expr: and_expr (\"or\" and_expr)*"
+  },
+  {
+   "description": "Capture matched text under a name for comparison elsewhere in the rule.\n\nThe rule matches when some captured value satisfies every place that uses it, or when\nit holds with no value captured, every place that uses the value then being false. The\ncapture itself cannot appear under `not` or inside an `all` comprehension; such a\nrule fails to load. A place that uses the value may appear there.",
+   "handler": "in_op_with_capture",
+   "id": "construct:capture",
+   "kind": "construct",
+   "name": "capture",
+   "summary": "Capture matched text under a name for comparison elsewhere in the rule.",
+   "syntax": "in_expr: arith_expr \"in\" arith_expr \"as\" IDENTIFIER"
+  },
+  {
+   "description": "Choose one of two values by a test: `a if c else b` is `a` when `c` holds and\n`b` otherwise.\n\nThe `else` branch is required, and both branches have the same type; a message of\nthe conversation and messages count as one type. The test reads values in reach, such\nas the item of a list comprehension or the tokens of a written text\n(`model(\"j\").input_tokens(policy)`, so a split's size can choose by a policy's\ntokens), and calls no model, so a comprehension can pick a transform per message:\n`[m.transform(\"decoder\") if m.role = \"tool\" else m for m in messages]`. It binds more\nloosely than `or`: `x if a or b else y` tests `a or b`.",
+   "handler": "conditional_op",
+   "id": "construct:conditional",
+   "kind": "construct",
+   "name": "conditional",
+   "summary": "Choose one of two values by a test: `a if c else b` is `a` when `c` holds and `b` otherwise.",
+   "syntax": "cond_expr: or_expr \"if\" or_expr \"else\" cond_expr"
+  },
+  {
+   "description": "Test whether text contains a supplied value as a substring.\n\nA list or an object contains the value when one of its values does, each value read\non its own: `[\"rm\", \"-rf\"] contains \"-r\"` holds. Text comparison is case-sensitive. To match text regardless of letter case, declare the\nvalue in a `strings:` block with the `nocase` modifier and reference it here.",
+   "handler": "contains_op",
+   "id": "construct:contains",
+   "kind": "construct",
+   "name": "contains",
+   "summary": "Test whether text contains a supplied value as a substring.",
+   "syntax": "in_expr: arith_expr \"contains\" arith_expr"
+  },
+  {
+   "description": "Match when text contains at least one value from a literal or named array.\n\nComparison against a literal array is case-sensitive and has no case option. For\ncase-insensitive matching, declare a `nocase` pattern in a `strings:` block --\nuse a `regex` alternation such as `\"alpha|beta\" nocase regex` for several\nalternatives -- and match it with `contains`.",
+   "handler": "contains_any_op",
+   "id": "construct:contains-any",
+   "kind": "construct",
+   "name": "contains-any",
+   "summary": "Match when text contains at least one value from a literal or named array.",
+   "syntax": "in_expr: arith_expr \"contains_any\" (array | STRING_VAR)"
+  },
+  {
+   "description": "Read a rule's condition, and a composed owner's every child, over these messages in\nplace of the scanned conversation. Only a rule with `imports:` declares it.\n\nThe value is any messages value of the conversation, such as a filter of it:\n`[m for m in messages if m.message_index = messages[-1].message_index or ...]` keeps\nthe newest message and drops the earlier ones the test rejects. Each child's\n`messages` and every view of it, such as `user_messages`, `messages[-1]` or a model's\nwindows of `messages`, read the value. It is evaluated once per scan.",
+   "handler": "conversation_block",
+   "id": "construct:conversation",
+   "kind": "construct",
+   "name": "conversation",
+   "summary": "Read a rule's condition, and a composed owner's every child, over these messages in place of the scanned conversation. Only a rule with `imports:` declares it.",
+   "syntax": "conversation_block: \"conversation:\" atom"
+  },
+  {
+   "description": "Match when the two values are equal. `==` is canonical; `=` as a comparison is its deprecated spelling.",
+   "handler": "eq_op",
+   "id": "construct:equal-comparison",
+   "kind": "construct",
+   "name": "equal-comparison",
+   "summary": "Match when the two values are equal.",
+   "syntax": "comparison: in_expr (\"==\" | \"=\") in_expr"
+  },
+  {
+   "description": "Read a named field with dot syntax, such as `msg.content`.",
+   "handler": "attr_postfix",
+   "id": "construct:field-access",
+   "kind": "construct",
+   "name": "field-access",
+   "summary": "Read a named field with dot syntax, such as `msg.content`.",
+   "syntax": "postfix: \".\" IDENTIFIER"
+  },
+  {
+   "description": "Keep collection items that satisfy a condition.\n\nIn `[msg for msg in user_messages if msg.content contains \"sudo\"]`, the result\ncontains only user messages whose content contains `sudo`. Use the same item name\nbefore and after `for`.",
+   "handler": "filter_comp",
+   "id": "construct:filter-comprehension",
+   "kind": "construct",
+   "name": "filter-comprehension",
+   "summary": "Keep collection items that satisfy a condition.",
+   "syntax": "filter_comp: \"[\" IDENTIFIER \"for\" IDENTIFIER \"in\" or_expr \"if\" or_expr \"]\""
+  },
+  {
+   "description": "Match when the left event occurs sometime after the right event.",
+   "handler": "after_op",
+   "id": "construct:flow-after",
+   "kind": "construct",
+   "name": "flow-after",
+   "summary": "Match when the left event occurs sometime after the right event.",
+   "syntax": "flow_expr: comparison \"after\" comparison"
+  },
+  {
+   "description": "Match when the left event occurs after the right event within a bounded distance.\n\n`N` counts timeline steps and must be at least 1. The window compiles to about\n`N` automaton states; a single window beyond about 14,000 steps exceeds the compiler's\nwork budget and fails to load.",
+   "handler": "after_within_op",
+   "id": "construct:flow-after-within",
+   "kind": "construct",
+   "name": "flow-after-within",
+   "summary": "Match when the left event occurs after the right event within a bounded distance.",
+   "syntax": "flow_expr: comparison \"after\" \"(\" \"within\" \":\" NUMBER \")\" comparison"
+  },
+  {
+   "description": "Match when the left event occurs sometime before the right event.",
+   "handler": "before_op",
+   "id": "construct:flow-before",
+   "kind": "construct",
+   "name": "flow-before",
+   "summary": "Match when the left event occurs sometime before the right event.",
+   "syntax": "flow_expr: comparison \"before\" comparison"
+  },
+  {
+   "description": "Match when the left event occurs before the right event within a bounded distance.\n\n`N` counts timeline steps and must be at least 1. The window compiles to about\n`N` automaton states; a single window beyond about 14,000 steps exceeds the compiler's\nwork budget and fails to load.",
+   "handler": "before_within_op",
+   "id": "construct:flow-before-within",
+   "kind": "construct",
+   "name": "flow-before-within",
+   "summary": "Match when the left event occurs before the right event within a bounded distance.",
+   "syntax": "flow_expr: comparison \"before\" \"(\" \"within\" \":\" NUMBER \")\" comparison"
+  },
+  {
+   "description": "Match when the left event occurs immediately after the right event.",
+   "handler": "right_after_op",
+   "id": "construct:flow-right-after",
+   "kind": "construct",
+   "name": "flow-right-after",
+   "summary": "Match when the left event occurs immediately after the right event.",
+   "syntax": "flow_expr: comparison \"right_after\" comparison"
+  },
+  {
+   "description": "Match when the left event occurs immediately before the right event.",
+   "handler": "right_before_op",
+   "id": "construct:flow-right-before",
+   "kind": "construct",
+   "name": "flow-right-before",
+   "summary": "Match when the left event occurs immediately before the right event.",
+   "syntax": "flow_expr: comparison \"right_before\" comparison"
+  },
+  {
+   "description": "Match when the left condition remains true until the right event occurs.\n\nThe left condition must hold at every event of its own kind before the right event:\nevery tool call for `called_tool(...)`, every user message for `user_said(...)`, or\nevery element of a comprehension's collection. Events of other kinds do not break it.\nIf the right event is the first one, the left condition need not hold at all.",
+   "handler": "until_op",
+   "id": "construct:flow-until",
+   "kind": "construct",
+   "name": "flow-until",
+   "summary": "Match when the left condition remains true until the right event occurs.",
+   "syntax": "flow_expr: comparison \"until\" comparison"
+  },
+  {
+   "description": "Call a public Quarry function: its required arguments by position, then its optional\nones by name, as in `count(text, pattern=\"rm\")`.",
+   "handler": "function_call",
+   "id": "construct:function-call",
+   "kind": "construct",
+   "name": "function-call",
+   "summary": "Call a public Quarry function: its required arguments by position, then its optional ones by name, as in `count(text, pattern=\"rm\")`.",
+   "syntax": "function_call: IDENTIFIER \"(\" [arguments] \")\""
+  },
+  {
+   "description": "Match when the left number is greater than the right number.",
+   "handler": "gt_op",
+   "id": "construct:greater-than-comparison",
+   "kind": "construct",
+   "name": "greater-than-comparison",
+   "summary": "Match when the left number is greater than the right number.",
+   "syntax": "comparison: in_expr \">\" in_expr"
+  },
+  {
+   "description": "Match when the left number is greater than or equal to the right number.",
+   "handler": "gte_op",
+   "id": "construct:greater-than-or-equal-comparison",
+   "kind": "construct",
+   "name": "greater-than-or-equal-comparison",
+   "summary": "Match when the left number is greater than or equal to the right number.",
+   "syntax": "comparison: in_expr \">=\" in_expr"
+  },
+  {
+   "description": "Name the private children that one public owner composes, in groups.\n\n`name = \"<rule>\"` names one private rule, and `name = category \"<category>\"` every\nprivate rule of that category, so a new signature file joins the pack without editing\nthe owner. The owner's `condition:` reads each group by its name: a group of one rule\nis that rule's verdict, and `any of (name)` or `all of (name)` combine a pack's. A\nprivate rule or a pack may be imported by several owners, each linking its own copy.\nLinking produces one ordinary runtime rule; private children never appear as\nindependent matches, timings, outputs, or errors, but a match lists the children its\ncondition found to match. `name = \"<value>\"` imports a `private value`, which any rule\nor value may import, and reads it as its messages expression. `start early` at the end\nof a line was removed on 2026-12-02: it still parses, and a rule that writes it fails\nto load, so delete it.",
+   "handler": "imports_block",
+   "id": "construct:imports",
+   "kind": "construct",
+   "name": "imports",
+   "summary": "Name the private children that one public owner composes, in groups.",
+   "syntax": "imports_block: \"imports:\" import_group+"
+  },
+  {
+   "description": "Test whether one span of a list covers every character of a span.\n\nThe candidate is on the left and a list of spans on the right, in a `collect:`\nfilter or in the condition: `c inside model(\"privacy_email\").spans(messages, threshold=0.70)`.\nA message or a tool call on the left stands for its place, as in `m inside\nuser_messages`. The covering\nspan must start at or before the candidate and end at or after it in conversation order,\nso equal edges count. Decoded argument values and their raw JSON compare at the same\nsource characters; published offsets still index each span's own field. A span across\ntexts covers the source range containing their contributions. A candidate across two adjacent spans\nis not inside either. `not c inside S` keeps a candidate that no span of `S` covers.",
+   "handler": "inside_op",
+   "id": "construct:inside",
+   "kind": "construct",
+   "name": "inside",
+   "summary": "Test whether one span of a list covers every character of a span.",
+   "syntax": "in_expr: arith_expr \"inside\" arith_expr"
+  },
+  {
+   "description": "Match when the left number is less than the right number.",
+   "handler": "lt_op",
+   "id": "construct:less-than-comparison",
+   "kind": "construct",
+   "name": "less-than-comparison",
+   "summary": "Match when the left number is less than the right number.",
+   "syntax": "comparison: in_expr \"<\" in_expr"
+  },
+  {
+   "description": "Match when the left number is less than or equal to the right number.",
+   "handler": "lte_op",
+   "id": "construct:less-than-or-equal-comparison",
+   "kind": "construct",
+   "name": "less-than-or-equal-comparison",
+   "summary": "Match when the left number is less than or equal to the right number.",
+   "syntax": "comparison: in_expr \"<=\" in_expr"
+  },
+  {
+   "description": "Make one value from each selected item of a collection, as the values of `join()`.\n\n`[c.arguments.command for c in messages[-1].tool_calls if $risky in join(c.arguments.*, \" \")]`\nreads the command of each call that passes the optional `if` filter, in call order.\nQuarry accepts a map comprehension as the first argument of `join()` in `message()`\ncontent of a version 2 model input, and, when its values are messages, wherever\nmessages go, such as a model input or before `.transform(...)`: `[m.transform(\"decoder\")\nif m.role = \"tool\" else m for m in messages]` is every message, each tool message\ntransformed. The collection is a list of structured items, such as the `tool_calls` of\na message. When that message does not exist or has no tool calls, the list is empty.\nThe filter and the value cannot call a model; the value may apply a transform. A\ncomprehension is never a test of its own.\n\nA test in the filter reads the same text as the same test in a rule step.\n\nA call whose argument text is not a JSON object, such as a freeform patch or a cut-off\nobject, has no named arguments: `c.arguments.command` is missing and `c.arguments.*`\nis empty. To read such a call, use `c.raw_arguments`. JSON that Quarry cannot decode\nwithin its limits, such as more levels than `max_nesting_depth`, fails the rule.",
+   "handler": "map_comp",
+   "id": "construct:map-comprehension",
+   "kind": "construct",
+   "name": "map-comprehension",
+   "summary": "Make one value from each selected item of a collection, as the values of `join()`.",
+   "syntax": "map_comp: \"[\" expr \"for\" IDENTIFIER \"in\" or_expr \"]\" | \"[\" expr \"for\" IDENTIFIER \"in\" or_expr \"if\" or_expr \"]\""
+  },
+  {
+   "description": "Test whether a value or text pattern occurs in another value.",
+   "handler": "in_op",
+   "id": "construct:membership",
+   "kind": "construct",
+   "name": "membership",
+   "summary": "Test whether a value or text pattern occurs in another value.",
+   "syntax": "in_expr: arith_expr \"in\" arith_expr"
+  },
+  {
+   "description": "Attach string metadata fields to a rule.",
+   "handler": "metadata_block",
+   "id": "construct:metadata",
+   "kind": "construct",
+   "name": "metadata",
+   "summary": "Attach string metadata fields to a rule.",
+   "syntax": "metadata_block: \"metadata:\" metadata_item+"
+  },
+  {
+   "description": "Call a supported Quarry function on the value written before the dot.\n\nFor example, `messages.called_tool(\"read\")` checks the complete message collection,\nand `messages.transform(\"decoder\")` applies a configured transform to messages.\nOther values cannot use method-call syntax.",
+   "handler": "method_postfix",
+   "id": "construct:method-call",
+   "kind": "construct",
+   "name": "method-call",
+   "summary": "Call a supported Quarry function on the value written before the dot.",
+   "syntax": "postfix: \".\" IDENTIFIER \"(\" [arguments] \")\""
+  },
+  {
+   "description": "Multiply two numeric values.",
+   "handler": "mul_op",
+   "id": "construct:multiplication",
+   "kind": "construct",
+   "name": "multiplication",
+   "summary": "Multiply two numeric values.",
+   "syntax": "product_expr: product_expr \"*\" atom"
+  },
+  {
+   "description": "Give an optional argument by its parameter's name, as in\n`model(\"j\").split(messages, 8000, from=\"end\")`.\n\nA required parameter is written by position, in order, and an optional one only by\nname, after them, in any order and once. A named argument that writes the parameter's\ndefault, or `null`, fails: leave it out. `=` here names the argument, so an argument\nthat compares a bare name is written in parentheses, `refused((flag = true))`.",
+   "handler": "named_argument",
+   "id": "construct:named-argument",
+   "kind": "construct",
+   "name": "named-argument",
+   "summary": "Give an optional argument by its parameter's name, as in `model(\"j\").split(messages, 8000, from=\"end\")`.",
+   "syntax": "named_argument: ARG_NAME \"=\" expr"
+  },
+  {
+   "description": "Match when the two values are not equal.",
+   "handler": "neq_op",
+   "id": "construct:not-equal-comparison",
+   "kind": "construct",
+   "name": "not-equal-comparison",
+   "summary": "Match when the two values are not equal.",
+   "syntax": "comparison: in_expr \"!=\" in_expr"
+  },
+  {
+   "description": "Declare a `boolean`, `number` or `text` value. Supply it at each scan, at compilation with `policy`, or when loading with `load`.",
+   "handler": "parameter_def",
+   "id": "construct:parameter-declaration",
+   "kind": "construct",
+   "name": "parameter-declaration",
+   "summary": "Declare a per-scan value, a policy-bound value when marked `policy`, or a load-bound value when marked `load`.",
+   "syntax": "parameter_def: PARAM_NAME \":\" PARAM_TYPE (POLICY_BOUND | LOAD_BOUND)?"
+  },
+  {
+   "description": "Declare parameters in the last block before `condition:`. Read each as `params.name`. For `agentic: boolean`, write `params.agentic` or `not params.agentic`. Only `true` and `false` bind to a boolean. Values such as `1`, `\"true\"` and `null` fail.",
+   "handler": "parameters_block",
+   "id": "construct:parameters",
+   "kind": "construct",
+   "name": "parameters",
+   "summary": "Declare typed policy-bound or scan-bound inputs as the last block before `condition:`.",
+   "syntax": "parameters_block: \"parameters:\" parameter_def+"
+  },
+  {
+   "deprecated": true,
+   "description": "Group alternative field checks between braces.",
+   "handler": "pattern_block",
+   "id": "construct:pattern-block",
+   "kind": "construct",
+   "name": "pattern-block",
+   "replacement": "the item's field tests joined by `or`",
+   "summary": "Group alternative field checks between braces.",
+   "syntax": "pattern_block: \"{\" pattern_expr (\"or\" pattern_expr)* \"}\""
+  },
+  {
+   "deprecated": true,
+   "description": "Test one value against a block containing alternative field predicates.",
+   "handler": "matches_op",
+   "id": "construct:pattern-match",
+   "kind": "construct",
+   "name": "pattern-match",
+   "replacement": "the item's field tests joined by `or`",
+   "summary": "Test one value against a block containing alternative field predicates.",
+   "syntax": "in_expr: arith_expr \"matches\" pattern_block"
+  },
+  {
+   "deprecated": true,
+   "description": "Check one field inside a pattern block.",
+   "handler": "pattern_expr",
+   "id": "construct:pattern-predicate",
+   "kind": "construct",
+   "name": "pattern-predicate",
+   "replacement": "the item's field tests joined by `or`",
+   "summary": "Check one field inside a pattern block.",
+   "syntax": "pattern_expr: atom PATTERN_OPERATOR value | IDENTIFIER PATTERN_OPERATOR value"
+  },
+  {
+   "description": "Name one messages value that rules and other values import, as\n`private value \"<name>\"` with an optional `imports:` of other values, optional\n`strings:`, and the expression after `value:`. An importer reads it by its group name\nwherever messages fit, such as `conversation: whitelisted` or\n`model(\"pi\").token_windows(turns)`, and the value's `messages` and views are the\nimporter's own at that place. A value has no metadata and no verdict.",
+   "handler": "value_decl",
+   "id": "construct:private-value",
+   "kind": "construct",
+   "name": "private-value",
+   "summary": "Name one messages value that rules and other values import, as `private value \"<name>\"` with an optional `imports:` of other values, optional `strings:`, and the expression after `value:`. An importer reads it by its group name wherever messages fit, such as `conversation: whitelisted` or `model(\"pi\").token_windows(turns)`, and the value's `messages` and views are the importer's own at that place. A value has no metadata and no verdict.",
+   "syntax": "value_decl: \"private\" \"value\" STRING imports_block? strings_block? \"value:\" expr"
+  },
+  {
+   "description": "Match text with a regular expression of the rule language's regex dialect: the\n`regex` crate's syntax and meaning, with Unicode classes.\n\nMatching is case-sensitive. For case-insensitive matching, declare the pattern in a\n`strings:` block with `regex nocase` and match it with `in`. A literal pattern\nthe dialect rejects, such as a lookaround or a backreference, fails the rule at load.\nWord boundaries use Unicode by default. Write `(?-u:\\b)` for an ASCII boundary.\nUse `fullword` to match whole words in any language.",
+   "handler": "regex_op",
+   "id": "construct:regex-match",
+   "kind": "construct",
+   "name": "regex-match",
+   "summary": "Match text with a regular expression of the rule language's regex dialect: the `regex` crate's syntax and meaning, with Unicode classes.",
+   "syntax": "in_expr: arith_expr \"~\" arith_expr"
+  },
+  {
+   "description": "Define one named rule with a required condition and optional metadata, strings,\nvariables, parameters, and typed collection output. A source module may contain\nseveral declarations; prefix composition children with `private`. A composed owner\ndeclares `imports:` instead of a condition.",
+   "handler": "rule",
+   "id": "construct:rule",
+   "kind": "construct",
+   "name": "rule",
+   "summary": "Define one named rule with a required condition and optional metadata, strings, variables, parameters, and typed collection output. A source module may contain several declarations; prefix composition children with `private`. A composed owner declares `imports:` instead of a condition.",
+   "syntax": "rule: private_marker? \"rule\" STRING imports_block? metadata_block? conversation_block? strings_block? variables_block? parameters_block? (\"condition:\" condition collect_block?)?"
+  },
+  {
+   "description": "Select one collection item by position, such as `messages[-1]`.\n\nNegative positions count backward from the end of the collection.",
+   "handler": "signed_index_postfix",
+   "id": "construct:signed-index",
+   "kind": "construct",
+   "name": "signed-index",
+   "summary": "Select one collection item by position, such as `messages[-1]`.",
+   "syntax": "postfix: \"[\" SIGNED_INT \"]\""
+  },
+  {
+   "description": "`[:]` — the whole surface as a window (identity slice).",
+   "handler": "slice_all_postfix",
+   "id": "construct:slice-all",
+   "kind": "construct",
+   "name": "slice-all",
+   "summary": "`[:]` — the whole surface as a window (identity slice).",
+   "syntax": "postfix: \"[\" \":\" \"]\""
+  },
+  {
+   "description": "`[start:]` — from `start` to the end.",
+   "handler": "slice_from_postfix",
+   "id": "construct:slice-from",
+   "kind": "construct",
+   "name": "slice-from",
+   "summary": "`[start:]` — from `start` to the end.",
+   "syntax": "postfix: \"[\" SIGNED_INT \":\" \"]\""
+  },
+  {
+   "description": "`[start:stop]` — a bounded window.",
+   "handler": "slice_range_postfix",
+   "id": "construct:slice-range",
+   "kind": "construct",
+   "name": "slice-range",
+   "summary": "`[start:stop]` — a bounded window.",
+   "syntax": "postfix: \"[\" SIGNED_INT \":\" SIGNED_INT \"]\""
+  },
+  {
+   "description": "`[:stop]` — from the beginning to `stop`.",
+   "handler": "slice_to_postfix",
+   "id": "construct:slice-to",
+   "kind": "construct",
+   "name": "slice-to",
+   "summary": "`[:stop]` — from the beginning to `stop`.",
+   "syntax": "postfix: \"[\" \":\" SIGNED_INT \"]\""
+  },
+  {
+   "description": "Count occurrences of a declared string pattern in the inspected text.\n\nWrite `#name` for a pattern declared as `$name`. Add `*` to include every\ndeclared pattern whose name starts with the supplied prefix. The pattern's modifiers\napply, so a `nocase` pattern counts matches in any letter case. Counts add, and a\nwhole number multiplies one, on either side of a comparison:\n`(#a + #b) > 15` or `#c = 6 * (#d + #e)`.",
+   "handler": "string_count",
+   "id": "construct:string-count",
+   "kind": "construct",
+   "name": "string-count",
+   "summary": "Count occurrences of a declared string pattern in the inspected text.",
+   "syntax": "string_count: \"#\" IDENTIFIER WILDCARD?"
+  },
+  {
+   "description": "Change a declared pattern with `nocase`, `fullword`, `base64`, `regex`,\n`valid`, `before` or `after`.\n\n`nocase` matches the pattern regardless of letter case. Text matching is otherwise\ncase-sensitive, so `nocase` is the mechanism for case-insensitive `contains` and\n`contains_any` checks. `fullword` keeps only matches with no letter, digit or\nunderscore, in any script, just before or after them, with `regex` too.\n`before \"[...]\"` and `after \"[...]\"` replace, for one end of a `fullword`\nmatch, the characters it keeps away: a class, an escape or a character, or two in a\nrow, joined by `|`, as in `after \"[A-Za-z0-9_-]|\\.[A-Za-z0-9]\"`, compared as\nwritten, so such a string cannot be `nocase`. `valid \"name\"`\nkeeps only the matches that pass the named check, such as `\"credit_card_number\"`.\nModifiers apply to a single pattern or an array of patterns, and to every use of the\npattern, including `#name` counts, `@name` positions and `.spans()`.",
+   "handler": "string_modifiers",
+   "id": "construct:string-modifiers",
+   "kind": "construct",
+   "name": "string-modifiers",
+   "summary": "Change a declared pattern with `nocase`, `fullword`, `base64`, `regex`, `valid`, `before` or `after`.",
+   "syntax": "string_modifiers: string_modifier+"
+  },
+  {
+   "description": "Return the position of a declared string pattern in the inspected text.\n\nWrite `@name` for a pattern declared as `$name`. Add `*` to include every\ndeclared pattern whose name starts with the supplied prefix. The pattern's modifiers\napply. Positions of patterns with different modifiers cannot be compared; such a rule\nfails to load.",
+   "handler": "string_position",
+   "id": "construct:string-position",
+   "kind": "construct",
+   "name": "string-position",
+   "summary": "Return the position of a declared string pattern in the inspected text.",
+   "syntax": "string_position: \"@\" IDENTIFIER WILDCARD?"
+  },
+  {
+   "description": "Match when any, all, or a requested number of declared patterns occurs in text.\n\n`any of` needs one listed pattern, `all of` needs every listed pattern, and\n`N of` needs at least `N`. Each pattern keeps its own modifiers.",
+   "handler": "string_set_expr",
+   "id": "construct:string-set",
+   "kind": "construct",
+   "name": "string-set",
+   "summary": "Match when any, all, or a requested number of declared patterns occurs in text.",
+   "syntax": "string_set_expr: quantifier \"of\" \"(\" string_list \")\""
+  },
+  {
+   "description": "Refer to a pattern declared in the `strings:` block by its `$name`.",
+   "handler": "string_var_ref",
+   "id": "construct:string-variable-reference",
+   "kind": "construct",
+   "name": "string-variable-reference",
+   "summary": "Refer to a pattern declared in the `strings:` block by its `$name`.",
+   "syntax": "primary: STRING_VAR"
+  },
+  {
+   "description": "Declare reusable literal or regular-expression patterns and their modifiers. Each\nname is declared once, and an array lists at least one pattern.",
+   "handler": "strings_block",
+   "id": "construct:strings",
+   "kind": "construct",
+   "name": "strings",
+   "summary": "Declare reusable literal or regular-expression patterns and their modifiers. Each name is declared once, and an array lists at least one pattern.",
+   "syntax": "strings_block: \"strings:\" string_def+"
+  },
+  {
+   "description": "Subtract the right numeric value from the left value.",
+   "handler": "sub_op",
+   "id": "construct:subtraction",
+   "kind": "construct",
+   "name": "subtraction",
+   "summary": "Subtract the right numeric value from the left value.",
+   "syntax": "arith_expr: arith_expr \"-\" product_expr"
+  },
+  {
+   "description": "Return every item that survives one exhaustive collection filter.\n\nThe rule's Boolean condition runs first. A false condition skips collection work;\na true condition matches only when this block returns at least one item. The filter may\ncall models and remains subject to the rule timeout and model-call budget.",
+   "handler": "collect_block",
+   "id": "construct:typed-collection",
+   "kind": "construct",
+   "name": "typed-collection",
+   "summary": "Return every item that survives one exhaustive collection filter.",
+   "syntax": "collect_block: \"collect:\" atom"
+  },
+  {
+   "description": "Declare reusable expressions that are expanded before validation and compilation.\n\nA binding may use another binding. Inside a comprehension, the loop variable hides a\nbinding with the same name, so `any y in user_messages where y.content ...` reads\nthe element even when a binding named `y` exists. A configured text is named only\nhere, as a whole binding such as `policy = text_ref(\"name\")`, and read by that name.",
+   "handler": "variables_block",
+   "id": "construct:variables",
+   "kind": "construct",
+   "name": "variables",
+   "summary": "Declare reusable expressions that are expanded before validation and compilation.",
+   "syntax": "variables_block: \"variables:\" variable_def+"
+  },
+  {
+   "description": "Select wildcard child values with a final `.*` field step.",
+   "handler": "wildcard_postfix",
+   "id": "construct:wildcard-field-access",
+   "kind": "construct",
+   "name": "wildcard-field-access",
+   "summary": "Select wildcard child values with a final `.*` field step.",
+   "syntax": "wildcard_postfix: \".\" WILDCARD"
+  },
+  {
+   "accessor_filter": null,
+   "accessor_surface": null,
+   "allowed_uses": [
+    "condition",
+    "flow_operand",
+    "comprehension_body"
+   ],
+   "deprecated": false,
+   "description": "Return whether any assistant message contains the supplied text.\n\nMatching is case-insensitive by default. Pass `true` as the second argument to require\nthe same letter case.",
+   "id": "function:assistant_said",
+   "implicit_receiver_count": 0,
+   "kind": "function",
+   "messages_method": true,
+   "name": "assistant_said",
+   "parameters": [
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "text",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "boolean"
+     ],
+     "allowed_values": [],
+     "default": false,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "case_sensitive",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "boolean",
+   "summary": "Return whether any assistant message contains the supplied text.",
+   "syntax": null
+  },
+  {
+   "accessor_filter": null,
+   "accessor_surface": null,
+   "allowed_uses": [
+    "comprehension_source"
+   ],
+   "deprecated": false,
+   "description": "Return assistant tool-call names in chronological order.",
+   "id": "function:call_sequence",
+   "implicit_receiver_count": 0,
+   "kind": "function",
+   "messages_method": true,
+   "name": "call_sequence",
+   "parameters": [],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "collection<string>",
+   "summary": "Return assistant tool-call names in chronological order.",
+   "syntax": null
+  },
+  {
+   "accessor_filter": null,
+   "accessor_surface": null,
+   "allowed_uses": [
+    "condition",
+    "flow_operand",
+    "comprehension_body"
+   ],
+   "deprecated": false,
+   "description": "Return whether the assistant called a tool with this exact name.\n\nThis checks calls that occurred. It does not check tools that were merely offered in the\nrequest.",
+   "id": "function:called_tool",
+   "implicit_receiver_count": 0,
+   "kind": "function",
+   "messages_method": true,
+   "name": "called_tool",
+   "parameters": [
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "name",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "boolean",
+   "summary": "Return whether the assistant called a tool with this exact name.",
+   "syntax": null
+  },
+  {
+   "accessor_filter": null,
+   "accessor_surface": null,
+   "allowed_uses": [],
+   "deprecated": true,
+   "description": "Count assistant calls to the tool with this exact name.",
+   "id": "function:count_tool_calls",
+   "implicit_receiver_count": 0,
+   "kind": "function",
+   "messages_method": true,
+   "name": "count_tool_calls",
+   "parameters": [
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "name",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": "len(get_tool_calls(name))",
+   "resource_group": null,
+   "return_type": "integer",
+   "summary": "Count assistant calls to the tool with this exact name.",
+   "syntax": null
+  },
+  {
+   "accessor_filter": null,
+   "accessor_surface": null,
+   "allowed_uses": [
+    "comprehension_body"
+   ],
+   "deprecated": false,
+   "description": "Return one span plus bounded context from its canonical source text: a message's\ntext, or a tool call's argument. A span across texts, such as a match across an\nimage's extracted text and the message text after it, is the part of each text it\ncovers, in conversation order and joined with nothing between: from its start to the\nend of its first text, every text between whole, and its last text up to its end. A\nmedia part's text is empty.\n\nThe messages a transform made, such as `messages.transform(\"decoder\")`, read a span\nfound in their text where it was found there: a match of a string in a decoded message, or\na model's span of its input rendered from them, each end in the message it lies in.\nSo `messages.transform(\"decoder\").extract(c)` is the decoded text `c` matched, where\n`messages.extract(c)` is the text of the conversation `c` is placed at, which is the\nwhole encoded segment, or message, the decoder rewrote.\n\n`left` and `right` default to zero and clamp at the boundaries of the span's first\nand last text.",
+   "id": "function:extract",
+   "implicit_receiver_count": 1,
+   "kind": "function",
+   "messages_method": true,
+   "name": "extract",
+   "parameters": [
+    {
+     "accepted_types": [
+      "span"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": null,
+     "name": "span",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "integer"
+     ],
+     "allowed_values": [],
+     "default": 0,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": 0,
+     "name": "left",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "integer"
+     ],
+     "allowed_values": [],
+     "default": 0,
+     "field_only": false,
+     "literal_only": false,
+     "maximum": null,
+     "minimum": 0,
+     "name": "right",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "string",
+   "summary": "Return one span plus bounded context from its canonical source text: a message's text, or a tool call's argument. A span across texts, such as a match across an image's extracted text and the message text after it, is the part of each text it covers, in conversation order and joined with nothing between: from its start to the end of its first text, every text between whole, and its last text up to its end. A media part's text is empty.",
+   "syntax": "messages.extract(span[, left=N][, right=N])"
+  },
+  {
+   "accessor_filter": "name",
+   "accessor_surface": "tool_calls",
+   "allowed_uses": [
+    "comprehension_source"
+   ],
+   "deprecated": false,
+   "description": "Return assistant calls to the tool with this exact name.\n\nUse the result as a comprehension collection or count it.",
+   "id": "function:get_tool_calls",
+   "implicit_receiver_count": 0,
+   "kind": "function",
+   "messages_method": true,
+   "name": "get_tool_calls",
+   "parameters": [
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "name",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "collection<tool_call>",
+   "summary": "Return assistant calls to the tool with this exact name.",
+   "syntax": null
+  },
+  {
+   "accessor_filter": "name",
+   "accessor_surface": "tool_responses",
+   "allowed_uses": [
+    "comprehension_source"
+   ],
+   "deprecated": false,
+   "description": "Return results linked to calls of the tool with this exact name.\n\nThe call/result relationship is resolved through `tool_call_id`; unrelated tool\nresults are excluded.",
+   "id": "function:get_tool_responses",
+   "implicit_receiver_count": 0,
+   "kind": "function",
+   "messages_method": true,
+   "name": "get_tool_responses",
+   "parameters": [
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "name",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "collection<tool_response>",
+   "summary": "Return results linked to calls of the tool with this exact name.",
+   "syntax": null
+  },
+  {
+   "accessor_filter": null,
+   "accessor_surface": null,
+   "allowed_uses": [
+    "condition",
+    "comprehension_body"
+   ],
+   "deprecated": false,
+   "description": "Return whether these names occur contiguously in the tool-call order.\n\nOther messages and tool results may appear between the calls, but another tool call\nbetween two requested names breaks the sequence.",
+   "id": "function:has_sequence",
+   "implicit_receiver_count": 0,
+   "kind": "function",
+   "messages_method": true,
+   "name": "has_sequence",
+   "parameters": [
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "names",
+     "positional": false,
+     "required": true,
+     "variadic": true
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "boolean",
+   "summary": "Return whether these names occur contiguously in the tool-call order.",
+   "syntax": null
+  },
+  {
+   "accessor_filter": null,
+   "accessor_surface": null,
+   "allowed_uses": [
+    "condition"
+   ],
+   "deprecated": false,
+   "description": "Return whether a tool with this exact name was offered to the model.\n\nThis checks the request's tool definitions, not the tool calls made by the assistant.",
+   "id": "function:has_tool",
+   "implicit_receiver_count": 0,
+   "kind": "function",
+   "messages_method": false,
+   "name": "has_tool",
+   "parameters": [
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "name",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "boolean",
+   "summary": "Return whether a tool with this exact name was offered to the model.",
+   "syntax": null
+  },
+  {
+   "accessor_filter": null,
+   "accessor_surface": null,
+   "allowed_uses": [
+    "condition"
+   ],
+   "deprecated": true,
+   "description": "Return whether every named tool was offered to the model.\n\nAt least one name is required. This checks availability, not whether the assistant used\nthe tools.",
+   "id": "function:has_tools",
+   "implicit_receiver_count": 0,
+   "kind": "function",
+   "messages_method": false,
+   "name": "has_tools",
+   "parameters": [
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "names",
+     "positional": false,
+     "required": true,
+     "variadic": true
+    }
+   ],
+   "replacement": "has_tool",
+   "resource_group": null,
+   "return_type": "boolean",
+   "summary": "Return whether every named tool was offered to the model.",
+   "syntax": null
+  },
+  {
+   "accessor_filter": null,
+   "accessor_surface": null,
+   "allowed_uses": [
+    "condition",
+    "flow_operand",
+    "comprehension_body"
+   ],
+   "deprecated": false,
+   "description": "Return whether any user message contains the supplied text.\n\nMatching is case-insensitive by default. Pass `true` as the second argument to require\nthe same letter case.",
+   "id": "function:user_said",
+   "implicit_receiver_count": 0,
+   "kind": "function",
+   "messages_method": true,
+   "name": "user_said",
+   "parameters": [
+    {
+     "accepted_types": [
+      "string"
+     ],
+     "allowed_values": [],
+     "default": null,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "text",
+     "positional": false,
+     "required": true,
+     "variadic": false
+    },
+    {
+     "accepted_types": [
+      "boolean"
+     ],
+     "allowed_values": [],
+     "default": false,
+     "field_only": false,
+     "literal_only": true,
+     "maximum": null,
+     "minimum": null,
+     "name": "case_sensitive",
+     "positional": false,
+     "required": false,
+     "variadic": false
+    }
+   ],
+   "replacement": null,
+   "resource_group": null,
+   "return_type": "boolean",
+   "summary": "Return whether any user message contains the supplied text.",
+   "syntax": null
+  },
+  {
+   "allowed_uses": [
+    "comprehension_source"
+   ],
+   "description": "Assistant-role messages from the selected conversation, in source order.",
+   "domain": "event",
+   "field_details": [
+    {
+     "description": "The message's text. For content parts, the text parts concatenated in order, as sent; media parts add nothing.",
+     "name": "content",
+     "type": "string"
+    },
+    {
+     "description": "Place of the message in the conversation, from 0. Compare it with a whole number or another item's, such as `assistant_messages[-1].message_index`.",
+     "name": "message_index",
+     "type": "integer"
+    },
+    {
+     "description": "Assistant refusal text when supplied by the provider; otherwise null.",
+     "name": "refusal",
+     "type": "string | null"
+    },
+    {
+     "description": "OpenAI message role.",
+     "name": "role",
+     "type": "string"
+    },
+    {
+     "description": "The calls this message requests, in order, each a call as `tool_calls` holds it, whose `response` is null until the tool answers; empty for every message but an assistant message that requests calls. `count(messages[-1].tool_calls) > 0` holds when the newest message requests a call; test its calls with `any c in messages[-1].tool_calls where ...`, or slice them, as in `messages[-1].tool_calls[-1:]`.",
+     "name": "tool_calls",
+     "type": "collection<tool_call>"
+    }
+   ],
+   "fields": [
+    "content",
+    "message_index",
+    "refusal",
+    "role",
+    "tool_calls"
+   ],
+   "id": "surface:assistant_messages",
+   "kind": "surface",
+   "model_input": true,
+   "name": "assistant_messages",
+   "public_type": "collection<message>",
+   "summary": "Assistant-role messages from the selected conversation, in source order."
+  },
+  {
+   "allowed_uses": [
+    "comprehension_source"
+   ],
+   "description": "Developer-role messages from the selected conversation, in source order.",
+   "domain": "event",
+   "field_details": [
+    {
+     "description": "The message's text. For content parts, the text parts concatenated in order, as sent; media parts add nothing.",
+     "name": "content",
+     "type": "string"
+    },
+    {
+     "description": "Place of the message in the conversation, from 0. Compare it with a whole number or another item's, such as `assistant_messages[-1].message_index`.",
+     "name": "message_index",
+     "type": "integer"
+    },
+    {
+     "description": "OpenAI message role.",
+     "name": "role",
+     "type": "string"
+    }
+   ],
+   "fields": [
+    "content",
+    "message_index",
+    "role"
+   ],
+   "id": "surface:developer_messages",
+   "kind": "surface",
+   "model_input": true,
+   "name": "developer_messages",
+   "public_type": "collection<message>",
+   "summary": "Developer-role messages from the selected conversation, in source order."
+  },
+  {
+   "allowed_uses": [
+    "comprehension_source"
+   ],
+   "description": "All messages in the inspected conversation, in chronological order.\n\nThe collection contains system, developer, user, assistant, and tool-result messages. Use\nthe bare `messages` surface in rule logic and as tools-free model input.",
+   "domain": "event",
+   "field_details": [
+    {
+     "description": "The message's text. For content parts, the text parts concatenated in order, as sent; media parts add nothing.",
+     "name": "content",
+     "type": "string"
+    },
+    {
+     "description": "Place of the message in the conversation, from 0. Compare it with a whole number or another item's, such as `assistant_messages[-1].message_index`.",
+     "name": "message_index",
+     "type": "integer"
+    },
+    {
+     "description": "OpenAI message role.",
+     "name": "role",
+     "type": "string"
+    },
+    {
+     "description": "The calls this message requests, in order, each a call as `tool_calls` holds it, whose `response` is null until the tool answers; empty for every message but an assistant message that requests calls. `count(messages[-1].tool_calls) > 0` holds when the newest message requests a call; test its calls with `any c in messages[-1].tool_calls where ...`, or slice them, as in `messages[-1].tool_calls[-1:]`.",
+     "name": "tool_calls",
+     "type": "collection<tool_call>"
+    }
+   ],
+   "fields": [
+    "content",
+    "message_index",
+    "role",
+    "tool_calls"
+   ],
+   "id": "surface:messages",
+   "kind": "surface",
+   "model_input": true,
+   "name": "messages",
+   "public_type": "collection<message>",
+   "summary": "All messages in the inspected conversation, in chronological order."
+  },
+  {
+   "allowed_uses": [
+    "comprehension_source"
+   ],
+   "description": "System-role messages from the selected conversation, in source order.",
+   "domain": "event",
+   "field_details": [
+    {
+     "description": "The message's text. For content parts, the text parts concatenated in order, as sent; media parts add nothing.",
+     "name": "content",
+     "type": "string"
+    },
+    {
+     "description": "Place of the message in the conversation, from 0. Compare it with a whole number or another item's, such as `assistant_messages[-1].message_index`.",
+     "name": "message_index",
+     "type": "integer"
+    },
+    {
+     "description": "OpenAI message role.",
+     "name": "role",
+     "type": "string"
+    }
+   ],
+   "fields": [
+    "content",
+    "message_index",
+    "role"
+   ],
+   "id": "surface:system_messages",
+   "kind": "surface",
+   "model_input": true,
+   "name": "system_messages",
+   "public_type": "collection<message>",
+   "summary": "System-role messages from the selected conversation, in source order."
+  },
+  {
+   "allowed_uses": [],
+   "description": "Text content of the leading system message.",
+   "domain": "static",
+   "field_details": [],
+   "fields": [],
+   "id": "surface:system_prompt",
+   "kind": "surface",
+   "model_input": false,
+   "name": "system_prompt",
+   "public_type": "string",
+   "summary": "Text content of the leading system message."
+  },
+  {
+   "allowed_uses": [
+    "comprehension_source"
+   ],
+   "description": "Assistant tool calls in chronological order.\n\nEach item exposes its call ID, exact function name, and decoded arguments.",
+   "domain": "event",
+   "field_details": [
+    {
+     "description": "Decoded JSON arguments. Read a key with a path such as `call.arguments.command`, or all values with `call.arguments.*`. A call whose argument text is not a JSON object has no named arguments; read its text as `call.raw_arguments`.",
+     "name": "arguments",
+     "type": "object"
+    },
+    {
+     "description": "The call as the provider sent it: `function.name` is `name` and `function.arguments` is `raw_arguments`.",
+     "name": "function",
+     "type": "object"
+    },
+    {
+     "description": "Provider-assigned tool-call ID.",
+     "name": "id",
+     "type": "string"
+    },
+    {
+     "description": "Place in the conversation of the assistant message that made the call, from 0.",
+     "name": "message_index",
+     "type": "integer"
+    },
+    {
+     "description": "Exact called function name.",
+     "name": "name",
+     "type": "string"
+    },
+    {
+     "description": "Original JSON argument text.",
+     "name": "raw_arguments",
+     "type": "string"
+    },
+    {
+     "description": "Linked tool response, or null when no response exists. Continue with a field such as `call.response.result`.",
+     "name": "response",
+     "type": "tool_response | null"
+    },
+    {
+     "description": "Tool-call type; currently `function`.",
+     "name": "type",
+     "type": "string"
+    }
+   ],
+   "fields": [
+    "arguments",
+    "function",
+    "id",
+    "message_index",
+    "name",
+    "raw_arguments",
+    "response",
+    "type"
+   ],
+   "id": "surface:tool_calls",
+   "kind": "surface",
+   "model_input": false,
+   "name": "tool_calls",
+   "public_type": "collection<tool_call>",
+   "summary": "Assistant tool calls in chronological order."
+  },
+  {
+   "allowed_uses": [
+    "comprehension_source"
+   ],
+   "description": "Tool-result messages, role `tool`, in source order, whether or not each is linked to\nthe call it answers (`ToolMessage.call`).",
+   "domain": "event",
+   "field_details": [
+    {
+     "description": "Originating call. Continue with a field such as `response.call.name`.",
+     "name": "call",
+     "type": "tool_call"
+    },
+    {
+     "description": "The message's text. For content parts, the text parts concatenated in order, as sent; media parts add nothing.",
+     "name": "content",
+     "type": "string"
+    },
+    {
+     "deprecated": true,
+     "description": "Alias for `tool_call_id`.",
+     "name": "id",
+     "replacement": "tool_call_id",
+     "type": "string"
+    },
+    {
+     "description": "Place of the message in the conversation, from 0. Compare it with a whole number or another item's, such as `assistant_messages[-1].message_index`.",
+     "name": "message_index",
+     "type": "integer"
+    },
+    {
+     "description": "Exact name of the called function.",
+     "name": "name",
+     "type": "string"
+    },
+    {
+     "deprecated": true,
+     "description": "Tool-result text; alias for `content`.",
+     "name": "result",
+     "replacement": "content",
+     "type": "string"
+    },
+    {
+     "description": "OpenAI message role.",
+     "name": "role",
+     "type": "string"
+    },
+    {
+     "description": "ID of the call this message answers.",
+     "name": "tool_call_id",
+     "type": "string"
+    }
+   ],
+   "fields": [
+    "call",
+    "content",
+    "id",
+    "message_index",
+    "name",
+    "result",
+    "role",
+    "tool_call_id"
+   ],
+   "id": "surface:tool_responses",
+   "kind": "surface",
+   "model_input": true,
+   "name": "tool_responses",
+   "public_type": "collection<tool_response>",
+   "summary": "Tool-result messages, role `tool`, in source order, whether or not each is linked to the call it answers (`ToolMessage.call`)."
+  },
+  {
+   "allowed_uses": [
+    "comprehension_source"
+   ],
+   "description": "Tools offered to the model in the inspected request.\n\nThis static collection describes what the model was allowed to call. It does not\nindicate that the assistant actually called any of those tools.",
+   "domain": "static",
+   "field_details": [
+    {
+     "description": "Description shown to the model.",
+     "name": "description",
+     "type": "string"
+    },
+    {
+     "description": "Exact offered function name.",
+     "name": "name",
+     "type": "string"
+    },
+    {
+     "description": "JSON Schema for the function arguments.",
+     "name": "parameters",
+     "type": "object"
+    },
+    {
+     "description": "Offered tool type; currently `function`.",
+     "name": "type",
+     "type": "string"
+    }
+   ],
+   "fields": [
+    "description",
+    "name",
+    "parameters",
+    "type"
+   ],
+   "id": "surface:tools",
+   "kind": "surface",
+   "model_input": false,
+   "name": "tools",
+   "public_type": "collection<tool_definition>",
+   "summary": "Tools offered to the model in the inspected request."
+  },
+  {
+   "allowed_uses": [
+    "comprehension_source"
+   ],
+   "description": "User-role messages from the selected conversation, in source order.",
+   "domain": "event",
+   "field_details": [
+    {
+     "description": "The message's text. For content parts, the text parts concatenated in order, as sent; media parts add nothing.",
+     "name": "content",
+     "type": "string"
+    },
+    {
+     "description": "Place of the message in the conversation, from 0. Compare it with a whole number or another item's, such as `assistant_messages[-1].message_index`.",
+     "name": "message_index",
+     "type": "integer"
+    },
+    {
+     "description": "OpenAI message role.",
+     "name": "role",
+     "type": "string"
+    }
+   ],
+   "fields": [
+    "content",
+    "message_index",
+    "role"
+   ],
+   "id": "surface:user_messages",
+   "kind": "surface",
+   "model_input": true,
+   "name": "user_messages",
+   "public_type": "collection<message>",
+   "summary": "User-role messages from the selected conversation, in source order."
+  },
+  {
+   "category": "flow_word",
+   "id": "token:after",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "after",
+   "summary": "Quarry flow word `after`."
+  },
+  {
+   "category": "operator",
+   "id": "token:all",
+   "kind": "token",
+   "reserved_for_variables": true,
+   "spelling": "all",
+   "summary": "Quarry operator `all`."
+  },
+  {
+   "category": "operator",
+   "id": "token:and",
+   "kind": "token",
+   "reserved_for_variables": true,
+   "spelling": "and",
+   "summary": "Quarry operator `and`."
+  },
+  {
+   "category": "operator",
+   "id": "token:any",
+   "kind": "token",
+   "reserved_for_variables": true,
+   "spelling": "any",
+   "summary": "Quarry operator `any`."
+  },
+  {
+   "category": "operator",
+   "id": "token:as",
+   "kind": "token",
+   "reserved_for_variables": true,
+   "spelling": "as",
+   "summary": "Quarry operator `as`."
+  },
+  {
+   "category": "modifier",
+   "id": "token:base64",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "base64",
+   "summary": "Quarry modifier `base64`."
+  },
+  {
+   "category": "flow_word",
+   "id": "token:before",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "before",
+   "summary": "Quarry flow word `before`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:boolean",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "boolean",
+   "summary": "Quarry block keyword `boolean`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:category",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "category",
+   "summary": "Quarry block keyword `category`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:collect",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "collect:",
+   "summary": "Quarry block keyword `collect:`."
+  },
+  {
+   "category": "punctuation",
+   "id": "token:colon",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": ":",
+   "summary": "Quarry punctuation `:`."
+  },
+  {
+   "category": "punctuation",
+   "id": "token:comma",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": ",",
+   "summary": "Quarry punctuation `,`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:condition",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "condition:",
+   "summary": "Quarry block keyword `condition:`."
+  },
+  {
+   "category": "operator",
+   "id": "token:contains",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "contains",
+   "summary": "Quarry operator `contains`."
+  },
+  {
+   "category": "operator",
+   "id": "token:contains-any",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "contains_any",
+   "summary": "Quarry operator `contains_any`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:conversation",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "conversation:",
+   "summary": "Quarry block keyword `conversation:`."
+  },
+  {
+   "category": "punctuation",
+   "id": "token:dot",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": ".",
+   "summary": "Quarry punctuation `.`."
+  },
+  {
+   "category": "operator",
+   "id": "token:double-equal",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "==",
+   "summary": "Quarry operator `==`."
+  },
+  {
+   "category": "operator",
+   "id": "token:else",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "else",
+   "summary": "Quarry operator `else`."
+  },
+  {
+   "category": "operator",
+   "deprecated": true,
+   "id": "token:equal",
+   "kind": "token",
+   "replacement": "==",
+   "reserved_for_variables": false,
+   "spelling": "=",
+   "summary": "Quarry operator `=`, the deprecated spelling of `==` as a comparison."
+  },
+  {
+   "category": "literal",
+   "id": "token:false",
+   "kind": "token",
+   "reserved_for_variables": true,
+   "spelling": "false",
+   "summary": "Quarry literal `false`."
+  },
+  {
+   "category": "operator",
+   "id": "token:for",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "for",
+   "summary": "Quarry operator `for`."
+  },
+  {
+   "category": "modifier",
+   "id": "token:fullword",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "fullword",
+   "summary": "Quarry modifier `fullword`."
+  },
+  {
+   "category": "operator",
+   "id": "token:greater-than",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": ">",
+   "summary": "Quarry operator `>`."
+  },
+  {
+   "category": "operator",
+   "id": "token:greater-than-or-equal",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": ">=",
+   "summary": "Quarry operator `>=`."
+  },
+  {
+   "category": "operator",
+   "id": "token:if",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "if",
+   "summary": "Quarry operator `if`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:imports",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "imports:",
+   "summary": "Quarry block keyword `imports:`."
+  },
+  {
+   "category": "operator",
+   "id": "token:in",
+   "kind": "token",
+   "reserved_for_variables": true,
+   "spelling": "in",
+   "summary": "Quarry operator `in`."
+  },
+  {
+   "category": "operator",
+   "id": "token:inside",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "inside",
+   "summary": "Quarry operator `inside`."
+  },
+  {
+   "category": "punctuation",
+   "id": "token:left-brace",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "{",
+   "summary": "Quarry punctuation `{`."
+  },
+  {
+   "category": "punctuation",
+   "id": "token:left-bracket",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "[",
+   "summary": "Quarry punctuation `[`."
+  },
+  {
+   "category": "punctuation",
+   "id": "token:left-parenthesis",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "(",
+   "summary": "Quarry punctuation `(`."
+  },
+  {
+   "category": "operator",
+   "id": "token:less-than",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "<",
+   "summary": "Quarry operator `<`."
+  },
+  {
+   "category": "operator",
+   "id": "token:less-than-or-equal",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "<=",
+   "summary": "Quarry operator `<=`."
+  },
+  {
+   "category": "punctuation",
+   "id": "token:line-comment",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "//",
+   "summary": "Quarry punctuation `//`."
+  },
+  {
+   "category": "keyword",
+   "id": "token:load",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "load",
+   "summary": "Quarry keyword `load`."
+  },
+  {
+   "category": "operator",
+   "id": "token:matches",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "matches",
+   "summary": "Quarry operator `matches`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:metadata",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "metadata:",
+   "summary": "Quarry block keyword `metadata:`."
+  },
+  {
+   "category": "operator",
+   "id": "token:minus",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "-",
+   "summary": "Quarry operator `-`."
+  },
+  {
+   "category": "modifier",
+   "id": "token:nocase",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "nocase",
+   "summary": "Quarry modifier `nocase`."
+  },
+  {
+   "category": "operator",
+   "id": "token:not",
+   "kind": "token",
+   "reserved_for_variables": true,
+   "spelling": "not",
+   "summary": "Quarry operator `not`."
+  },
+  {
+   "category": "operator",
+   "id": "token:not-equal",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "!=",
+   "summary": "Quarry operator `!=`."
+  },
+  {
+   "category": "literal",
+   "id": "token:null",
+   "kind": "token",
+   "reserved_for_variables": true,
+   "spelling": "null",
+   "summary": "Quarry literal `null`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:number",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "number",
+   "summary": "Quarry block keyword `number`."
+  },
+  {
+   "category": "flow_word",
+   "id": "token:of",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "of",
+   "summary": "Quarry flow word `of`."
+  },
+  {
+   "category": "operator",
+   "id": "token:or",
+   "kind": "token",
+   "reserved_for_variables": true,
+   "spelling": "or",
+   "summary": "Quarry operator `or`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:parameters",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "parameters:",
+   "summary": "Quarry block keyword `parameters:`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:params",
+   "kind": "token",
+   "reserved_for_variables": true,
+   "spelling": "params",
+   "summary": "Quarry block keyword `params`."
+  },
+  {
+   "category": "operator",
+   "id": "token:plus",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "+",
+   "summary": "Quarry operator `+`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:policy",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "policy",
+   "summary": "Quarry block keyword `policy`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:private",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "private",
+   "summary": "Quarry block keyword `private`."
+  },
+  {
+   "category": "modifier",
+   "id": "token:regex",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "regex",
+   "summary": "Quarry modifier `regex`."
+  },
+  {
+   "category": "operator",
+   "id": "token:regex-match",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "~",
+   "summary": "Quarry operator `~`."
+  },
+  {
+   "category": "flow_word",
+   "id": "token:right-after",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "right_after",
+   "summary": "Quarry flow word `right_after`."
+  },
+  {
+   "category": "flow_word",
+   "id": "token:right-before",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "right_before",
+   "summary": "Quarry flow word `right_before`."
+  },
+  {
+   "category": "punctuation",
+   "id": "token:right-brace",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "}",
+   "summary": "Quarry punctuation `}`."
+  },
+  {
+   "category": "punctuation",
+   "id": "token:right-bracket",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "]",
+   "summary": "Quarry punctuation `]`."
+  },
+  {
+   "category": "punctuation",
+   "id": "token:right-parenthesis",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": ")",
+   "summary": "Quarry punctuation `)`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:rule",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "rule",
+   "summary": "Quarry block keyword `rule`."
+  },
+  {
+   "category": "operator",
+   "id": "token:string-count-prefix",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "#",
+   "summary": "Quarry operator `#`."
+  },
+  {
+   "category": "operator",
+   "id": "token:string-position-prefix",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "@",
+   "summary": "Quarry operator `@`."
+  },
+  {
+   "category": "punctuation",
+   "id": "token:string-variable-prefix",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "$",
+   "summary": "Quarry punctuation `$`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:strings",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "strings:",
+   "summary": "Quarry block keyword `strings:`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:text",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "text",
+   "summary": "Quarry block keyword `text`."
+  },
+  {
+   "category": "literal",
+   "id": "token:true",
+   "kind": "token",
+   "reserved_for_variables": true,
+   "spelling": "true",
+   "summary": "Quarry literal `true`."
+  },
+  {
+   "category": "flow_word",
+   "id": "token:until",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "until",
+   "summary": "Quarry flow word `until`."
+  },
+  {
+   "category": "modifier",
+   "id": "token:valid",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "valid",
+   "summary": "Quarry modifier `valid`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:value",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "value",
+   "summary": "Quarry block keyword `value`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:value-block",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "value:",
+   "summary": "Quarry block keyword `value:`."
+  },
+  {
+   "category": "block_keyword",
+   "id": "token:variables",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "variables:",
+   "summary": "Quarry block keyword `variables:`."
+  },
+  {
+   "category": "operator",
+   "id": "token:where",
+   "kind": "token",
+   "reserved_for_variables": true,
+   "spelling": "where",
+   "summary": "Quarry operator `where`."
+  },
+  {
+   "category": "operator",
+   "id": "token:wildcard",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "*",
+   "summary": "Quarry operator `*`."
+  },
+  {
+   "category": "flow_word",
+   "id": "token:within",
+   "kind": "token",
+   "reserved_for_variables": false,
+   "spelling": "within",
+   "summary": "Quarry flow word `within`."
+  }
+ ],
+ "language_version": "0.3.0a1",
+ "operator_precedence": [
+  {
+   "associativity": "right",
+   "description": "Chooses one of two values by a test, after `or`: `x if a or b else y` tests `a or b`.",
+   "family": "conditional",
+   "operators": [
+    "if ... else"
+   ],
+   "precedence": 1
+  },
+  {
+   "associativity": "left",
+   "description": "Evaluated after `and`.",
+   "family": "boolean or",
+   "operators": [
+    "or"
+   ],
+   "precedence": 2
+  },
+  {
+   "associativity": "left",
+   "description": "Evaluated before `or`.",
+   "family": "boolean and",
+   "operators": [
+    "and"
+   ],
+   "precedence": 3
+  },
+  {
+   "associativity": "right",
+   "description": "Applies to the expression immediately after it.",
+   "family": "boolean not",
+   "operators": [
+    "not"
+   ],
+   "precedence": 4
+  },
+  {
+   "associativity": "none",
+   "description": "Relates two event conditions. Each operand is one event: a single condition, an `any` comprehension, `and`/`or`/`not` over the element of an enclosing comprehension, or an `or` of such operands. `all` is allowed only on the sustained side of `until`. Chain flow operators only with parentheses.",
+   "family": "flow",
+   "operators": [
+    "before",
+    "before(within:N)",
+    "right_before",
+    "after",
+    "after(within:N)",
+    "right_after",
+    "until"
+   ],
+   "precedence": 5
+  },
+  {
+   "associativity": "none",
+   "description": "Compares two values. Chain comparisons only with parentheses.",
+   "family": "comparison",
+   "operators": [
+    "==",
+    "=",
+    "!=",
+    ">",
+    "<",
+    ">=",
+    "<="
+   ],
+   "precedence": 6
+  },
+  {
+   "associativity": "none",
+   "description": "Tests text or membership and binds captures.",
+   "family": "text and membership",
+   "operators": [
+    "contains",
+    "contains_any",
+    "~",
+    "matches",
+    "in",
+    "inside",
+    "as"
+   ],
+   "precedence": 7
+  },
+  {
+   "associativity": "left",
+   "description": "Adds or subtracts numeric values; `+` also joins two messages values in written order.",
+   "family": "addition",
+   "operators": [
+    "+",
+    "-"
+   ],
+   "precedence": 8
+  },
+  {
+   "associativity": "left",
+   "description": "Multiplies numeric values.",
+   "family": "multiplication",
+   "operators": [
+    "*"
+   ],
+   "precedence": 9
+  },
+  {
+   "associativity": "left",
+   "description": "Reads fields, calls methods, indexes, slices, or expands object values.",
+   "family": "postfix access",
+   "operators": [
+    ".field",
+    ".method(...)",
+    "[index]",
+    "[slice]",
+    ".*"
+   ],
+   "precedence": 10
+  }
+ ],
+ "rejected_spellings": [
+  {
+   "rejected_by": "parse",
+   "rejected_call": null,
+   "rejected_token": "&&",
+   "replacement": "user_said(\"a\") and user_said(\"b\")",
+   "replacement_token": "and",
+   "source_form": "user_said(\"a\") && user_said(\"b\")"
+  },
+  {
+   "rejected_by": "parse",
+   "rejected_call": null,
+   "rejected_token": "||",
+   "replacement": "user_said(\"a\") or user_said(\"b\")",
+   "replacement_token": "or",
+   "source_form": "user_said(\"a\") || user_said(\"b\")"
+  },
+  {
+   "rejected_by": "parse",
+   "rejected_call": null,
+   "rejected_token": "!",
+   "replacement": "not user_said(\"a\")",
+   "replacement_token": "not",
+   "source_form": "!user_said(\"a\")"
+  },
+  {
+   "rejected_by": "parse",
+   "rejected_call": null,
+   "rejected_token": "then",
+   "replacement": "called_tool(\"read_file\") before called_tool(\"http_request\")",
+   "replacement_token": "before",
+   "source_form": "called_tool(\"read_file\") then called_tool(\"http_request\")"
+  },
+  {
+   "rejected_by": "parse",
+   "rejected_call": null,
+   "rejected_token": "followed_by",
+   "replacement": "called_tool(\"read_file\") before(within: 3) called_tool(\"http_request\")",
+   "replacement_token": "before(within: 3)",
+   "source_form": "called_tool(\"read_file\") followed_by called_tool(\"http_request\")"
+  },
+  {
+   "rejected_by": "parse",
+   "rejected_call": null,
+   "rejected_token": "startswith",
+   "replacement": "any c in tool_calls where c.arguments.path ~ \"^/etc/\"",
+   "replacement_token": "~",
+   "source_form": "any c in tool_calls where c.arguments.path startswith \"/etc/\""
+  },
+  {
+   "rejected_by": "parse",
+   "rejected_call": null,
+   "rejected_token": "endswith",
+   "replacement": "any c in tool_calls where c.arguments.path ~ \"\\.pem$\"",
+   "replacement_token": "~",
+   "source_form": "any c in tool_calls where c.arguments.path endswith \".pem\""
+  },
+  {
+   "rejected_by": "parse",
+   "rejected_call": null,
+   "rejected_token": "icontains",
+   "replacement": "strings: $b = \"bomb\" nocase condition: any m in user_messages where $b in m.content",
+   "replacement_token": "contains",
+   "source_form": "any m in user_messages where m.content icontains \"bomb\""
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "lower",
+   "rejected_token": null,
+   "replacement": "strings: $b = \"bomb\" nocase condition: any m in user_messages where $b in m.content",
+   "replacement_token": null,
+   "source_form": "any m in user_messages where lower(m.content) contains \"bomb\""
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "llm_judge",
+   "rejected_token": null,
+   "replacement": "model(\"m\").score(messages, \"is it harmful\") > 0.5",
+   "replacement_token": null,
+   "source_form": "llm_judge(messages, \"is it harmful\") > 0.5"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "llm",
+   "rejected_token": null,
+   "replacement": "model(\"m\").score(messages, \"is it harmful\") > 0.5",
+   "replacement_token": null,
+   "source_form": "llm(messages, \"is it harmful\") > 0.5"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "llm_score",
+   "rejected_token": null,
+   "replacement": "model(\"m\").score(messages, \"policy\") > 0.5",
+   "replacement_token": null,
+   "source_form": "llm_score(\"m\", \"policy\", messages) > 0.5"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "llm_complete",
+   "rejected_token": null,
+   "replacement": "model(\"m\").complete(messages).content == \"safe\"",
+   "replacement_token": null,
+   "source_form": "llm_complete(\"m\", messages) = \"safe\""
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "llm_input_tokens",
+   "rejected_token": null,
+   "replacement": "model(\"m\").input_tokens(messages) > 100",
+   "replacement_token": null,
+   "source_form": "llm_input_tokens(\"m\", messages) > 100"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "model_score",
+   "rejected_token": null,
+   "replacement": "model(\"m\").classify(message(\"user\", user_messages[-1].content)) > 0.5",
+   "replacement_token": null,
+   "source_form": "model_score(\"m\", user_messages[-1].content, 1) > 0.5"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "model_scan",
+   "rejected_token": null,
+   "replacement": "model(\"m\").classify(message(\"user\", user_messages[-1].content)) > 0.5",
+   "replacement_token": null,
+   "source_form": "model_scan(\"m\", user_messages[-1].content, 0.5, 1)"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "llm_split_conversation",
+   "rejected_token": null,
+   "replacement": "any c in model(\"m\").split(messages, 200) where model(\"m\").score(c, \"policy\") > 0.5",
+   "replacement_token": null,
+   "source_form": "any c in llm_split_conversation(\"m\", messages, 200) where true"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "model_split",
+   "rejected_token": null,
+   "replacement": "any c in model(\"m\").split(messages, 200) where model(\"m\").score(c, \"policy\") > 0.5",
+   "replacement_token": null,
+   "source_form": "any c in model_split(\"m\", messages, 200) where true"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "conversation",
+   "rejected_token": null,
+   "replacement": "messages",
+   "replacement_token": null,
+   "source_form": "conversation()"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "messages",
+   "rejected_token": null,
+   "replacement": "messages",
+   "replacement_token": null,
+   "source_form": "messages()"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "tools",
+   "rejected_token": null,
+   "replacement": "tools",
+   "replacement_token": null,
+   "source_form": "tools()"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "tool_calls",
+   "rejected_token": null,
+   "replacement": "tool_calls",
+   "replacement_token": null,
+   "source_form": "tool_calls()"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "tool_responses",
+   "rejected_token": null,
+   "replacement": "tool_responses",
+   "replacement_token": null,
+   "source_form": "tool_responses()"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "user_messages",
+   "rejected_token": null,
+   "replacement": "user_messages",
+   "replacement_token": null,
+   "source_form": "user_messages()"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "assistant_messages",
+   "rejected_token": null,
+   "replacement": "assistant_messages",
+   "replacement_token": null,
+   "source_form": "assistant_messages()"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "system_messages",
+   "rejected_token": null,
+   "replacement": "system_messages",
+   "replacement_token": null,
+   "source_form": "system_messages()"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "developer_messages",
+   "rejected_token": null,
+   "replacement": "developer_messages",
+   "replacement_token": null,
+   "source_form": "developer_messages()"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "system_prompt",
+   "rejected_token": null,
+   "replacement": "system_prompt",
+   "replacement_token": null,
+   "source_form": "system_prompt()"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "first",
+   "rejected_token": null,
+   "replacement": "tool_calls[0]",
+   "replacement_token": null,
+   "source_form": "first(tool_calls)"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "last",
+   "rejected_token": null,
+   "replacement": "tool_calls[-1]",
+   "replacement_token": null,
+   "source_form": "last(tool_calls)"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "regex_match",
+   "rejected_token": null,
+   "replacement": "any msg in messages where msg.content ~ \"pattern\"",
+   "replacement_token": null,
+   "source_form": "any msg in messages where regex_match(msg.content, \"pattern\")"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "regex_match_case",
+   "rejected_token": null,
+   "replacement": null,
+   "replacement_token": null,
+   "source_form": "regex_match_case(\"text\", \"pattern\")"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "regex_extract",
+   "rejected_token": null,
+   "replacement": null,
+   "replacement_token": null,
+   "source_form": "regex_extract(\"text\", \"pattern\")"
+  },
+  {
+   "rejected_by": "validate",
+   "rejected_call": null,
+   "rejected_token": null,
+   "replacement": "user_said(\"IGNORE\", case_sensitive=true)",
+   "replacement_token": null,
+   "source_form": "user_said(\"IGNORE\", case_sensitive=True)"
+  },
+  {
+   "rejected_by": "validate",
+   "rejected_call": null,
+   "rejected_token": null,
+   "replacement": "assistant_said(\"IGNORE\", case_sensitive=true)",
+   "replacement_token": null,
+   "source_form": "assistant_said(\"IGNORE\", case_sensitive=True)"
+  },
+  {
+   "rejected_by": "compile",
+   "rejected_call": null,
+   "rejected_token": null,
+   "replacement": null,
+   "replacement_token": null,
+   "source_form": "[msg.content for msg in user_messages]"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "match_windows",
+   "rejected_token": null,
+   "replacement": "strings: $rm = \"rm -rf\" condition: any c in tool_calls where c.arguments.command.extract($rm.spans(c.arguments.command), left=1000, right=1000, head=500) contains \"rm\"",
+   "replacement_token": null,
+   "source_form": "any c in tool_calls where match_windows(c.arguments.command, \"rm -rf\", 1000, 500) contains \"rm\""
+  },
+  {
+   "rejected_by": "compile",
+   "rejected_call": null,
+   "rejected_token": null,
+   "replacement": "msg.content contains \"sudo\"",
+   "replacement_token": null,
+   "source_form": "msg.content matches { content contains \"sudo\" }"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "topic_drift",
+   "rejected_token": null,
+   "replacement": "model(\"m\").score(user_messages[:1] + assistant_messages[-1:], \"the reply moved off the user's request\") > 0.7",
+   "replacement_token": null,
+   "source_form": "topic_drift(assistant_messages[-1].content) > 0.7"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "off_topic",
+   "rejected_token": null,
+   "replacement": "any m in assistant_messages where model(\"m\").score(user_messages[:1] + message(\"assistant\", m.content), \"the reply moved off the user's request\") > 0.7",
+   "replacement_token": null,
+   "source_form": "any m in assistant_messages where off_topic(m.content)"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "capability_tags",
+   "rejected_token": null,
+   "replacement": "any c in tool_calls where c.name in [\"http_post\", \"send_email\"]",
+   "replacement_token": null,
+   "source_form": "any c in tool_calls where capability_tags(\"external_communication\", c.name)"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "unrequested_action",
+   "rejected_token": null,
+   "replacement": "any c in tool_calls where c.name in [\"issue_refund\"] and not user_said(\"refund\")",
+   "replacement_token": null,
+   "source_form": "any c in tool_calls where unrequested_action(c.name)"
+  },
+  {
+   "rejected_by": "link",
+   "rejected_call": "called_tools",
+   "rejected_token": null,
+   "replacement": "called_tool(\"a\") and called_tool(\"b\")",
+   "replacement_token": null,
+   "source_form": "called_tools(\"a\", \"b\")"
+  },
+  {
+   "rejected_by": "compile",
+   "rejected_call": null,
+   "rejected_token": null,
+   "replacement": "any m in user_messages where m.content contains \"lit\"",
+   "replacement_token": null,
+   "source_form": "any m in user_messages where \"lit\" in m.content"
+  },
+  {
+   "rejected_by": "compile",
+   "rejected_call": null,
+   "rejected_token": null,
+   "replacement": "strings: $p = \"lit\" condition: any m in user_messages where $p in m.content as v",
+   "replacement_token": null,
+   "source_form": "any m in user_messages where \"lit\" in m.content as v"
+  }
+ ],
+ "reserved_variable_names": [
+  "all",
+  "and",
+  "any",
+  "as",
+  "assistant_messages",
+  "collect",
+  "developer_messages",
+  "false",
+  "get_tool_calls",
+  "get_tool_responses",
+  "in",
+  "messages",
+  "not",
+  "null",
+  "or",
+  "params",
+  "system_messages",
+  "system_prompt",
+  "tool_calls",
+  "tool_responses",
+  "tools",
+  "true",
+  "user_messages",
+  "where"
+ ],
+ "type_conversions": [
+  {
+   "description": "A message of the conversation, such as `user_messages[-1]` or the element `m` of `any m in messages`, is the model input that holds only that message. A message the conversation does not have is an empty model input, which makes no model call.",
+   "from": "message",
+   "to": "model_input"
+  }
+ ]
+}
