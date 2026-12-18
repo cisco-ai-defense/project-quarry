@@ -1,0 +1,23 @@
+[package]
+name = "quarry-pii"
+description = "Quarry's PII finders and `valid` checks"
+version.workspace = true
+edition.workspace = true
+# The crate is Apache-2.0. Its compiled-in Public Suffix List is MPL-2.0, the
+# Presidio-derived finders and checks are MIT, and the Unicode tables are Unicode-3.0.
+# See data/NOTICE.
+license = "Apache-2.0 AND MPL-2.0 AND MIT AND Unicode-3.0"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+idna = "=1.1.0"
+regex = "=1.13.2"
+regex-automata = { version = "=0.4.19", default-features = false, features = ["meta"] }
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

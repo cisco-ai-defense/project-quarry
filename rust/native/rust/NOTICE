@@ -1,0 +1,12 @@
+Quarry third-party notices
+
+The Rust code is distributed under the Apache License, Version 2.0 (LICENSE).
+The following files carry the notices and license texts for third-party code
+and data included in the Rust engine:
+
+- crates/quarry-pii/data/NOTICE covers the Public Suffix List, libphonenumber,
+  Unicode data and Microsoft Presidio.
+- crates/quarry/src/syntax/LICENSE.lark covers the Lark-derived parser driver
+  and tables.
+- crates/quarry/src/check/LICENSE.unicode-names covers the Unicode character
+  name and alias tables.
