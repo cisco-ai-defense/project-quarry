@@ -1,0 +1,17 @@
+[package]
+name = "quarry-retry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+backon = { version = "1.7.0", default-features = false, features = ["std"] }
+http = "1.5.0"
+httpdate = "1.0.3"
+tokio = { workspace = true, features = ["macros", "time"] }
+tower = { version = "0.5.3", default-features = false, features = ["retry"] }
+
+[lints]
+workspace = true
