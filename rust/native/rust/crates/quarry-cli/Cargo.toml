@@ -1,0 +1,24 @@
+[package]
+name = "quarry-cli"
+description = "The quarry command"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "quarry"
+path = "src/main.rs"
+
+[dependencies]
+quarry.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2.191"
+
+[lints]
+workspace = true

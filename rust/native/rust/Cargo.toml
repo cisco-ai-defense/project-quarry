@@ -4,6 +4,7 @@ members = [
     "crates/quarry",
     "crates/quarry-pii",
     "crates/quarry-retry",
+    "crates/quarry-cli",
 ]
 
 [workspace.package]

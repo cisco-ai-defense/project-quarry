@@ -18,6 +18,7 @@
 //! Hosts and the CLI use the same loader for the environment, sections, services and limits.
 
 mod analysis;
+pub mod command;
 pub mod conversation;
 pub use crate::load::{Authored, Input};
 pub use analysis::{Requirements, RuleCheck, Severity, Warning as CheckWarning};
