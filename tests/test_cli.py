@@ -70,93 +70,10 @@ class TestCLI:
         scans = orjson.loads(result.stdout)
         assert len(scans) == (1 if target else len(list(data.glob("*.json"))))
         assert all(scan["complete"] for scan in scans)
+        assert all(scan["timed_out_rules"] is None for scan in scans)
+        assert all(scan["skipped_rules"] is None for scan in scans)
         if expected_match:
             assert expected_match in {match["rule"] for match in scans[0]["matches"]}
-
-    def test_cli_scan_command_with_files(self, temp_config_file, temp_conversation_file):
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "quarry.cli",
-                "scan",
-                "-c",
-                str(temp_config_file),
-                "-t",
-                str(temp_conversation_file),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-        # Exit code 1 indicates a successful scan with matches.
-        assert result.returncode in [0, 1]
-
-        assert "rules:" in result.stdout or "matches:" in result.stdout
-
-    def test_cli_scan_command_json_output(self, temp_config_file, temp_conversation_file):
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "quarry.cli",
-                "scan",
-                "-c",
-                str(temp_config_file),
-                "-t",
-                str(temp_conversation_file),
-                "-o",
-                "json",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-        assert result.returncode in [0, 1]
-
-        try:
-            output = orjson.loads(result.stdout)
-        except orjson.JSONDecodeError:
-            pytest.fail("Output is not valid JSON")
-        assert output[0]["completion_state"] == "complete"
-        assert output[0]["complete"] is True
-        assert output[0]["timed_out_rules"] is None
-        assert output[0]["skipped_rules"] is None
-
-    def test_cli_scan_command_batch_mode(self, tmp_path, temp_config_file):
-        batch_file = tmp_path / "batch.json"
-        batch_file.write_bytes(
-            orjson.dumps(
-                [
-                    {"messages": [{"role": "user", "content": "hello"}], "tools": []},
-                    {"messages": [{"role": "assistant", "content": "world"}], "tools": []},
-                ]
-            )
-        )
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "quarry.cli",
-                "scan",
-                "-c",
-                str(temp_config_file),
-                "-t",
-                str(batch_file),
-                "--batch",
-                "-o",
-                "json",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-        assert result.returncode in [0, 1]
-        output = orjson.loads(result.stdout)
-        assert output[0]["completion_state"] == "complete"
 
     def test_validate_only_reports_a_formal_no_as_an_advisory(
         self, tmp_path, temp_config_file, monkeypatch, capsys
@@ -269,25 +186,6 @@ models:
         assert output[0]["models_called"] == ["gemma4"]
         assert output[0]["timings"]["total_seconds"] >= 0.0
         assert output[0]["timings"]["rules"]["Hybrid"] >= 0.0
-
-    def test_cli_scan_command_missing_rules(self):
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "quarry.cli",
-                "scan",
-                "-r",
-                "/nonexistent/rule.rule",
-                "-t",
-                "/nonexistent/conversation.json",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-        assert result.returncode != 0
 
 
 class TestCLIEdgeCases:

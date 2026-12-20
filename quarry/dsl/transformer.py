@@ -33,6 +33,7 @@ from quarry.types.dsl import (
     AnyComprehension,
     Assignment,
     BinaryOp,
+    ConditionalValue,
     ConditionNode,
     ContainsAnyOp,
     FieldAccess,
@@ -54,7 +55,7 @@ from quarry.types.dsl import (
     walk_condition_nodes,
 )
 from quarry.types.parameters import ParameterSpec, ParameterType
-from quarry.types.rules import DSLRule
+from quarry.types.rules import DSLRule, ImportGroup
 
 # Maximum size of a resolved ``variables:`` expansion — enforced both on each binding and on
 # the final condition after bindings are inserted. This limit stops a short chain of repeated
@@ -74,11 +75,57 @@ class _ParameterDeclarations(tuple):
     """Marker for a parsed ``parameters:`` block."""
 
 
+class _Imports(tuple):
+    """Marker for named public-rule imports."""
+
+
 @dataclass(frozen=True)
 class _CollectBlock:
     """Marker that distinguishes ``collect:`` from the Boolean condition."""
 
     expression: FilterComprehension
+
+
+@dataclass(frozen=True)
+class _NamedArgument:
+    name: str
+    value: ConditionNode
+    line: int
+    column: int
+
+
+def _positional_argument_error(arguments: list, callee: str) -> ValueError:
+    named = next(arg for arg in arguments if isinstance(arg, _NamedArgument))
+    return ValueError(
+        f"function arguments are positional for {callee}; expected a comma or ')' "
+        f"after `{named.name}` at line {named.line}, column {named.column}"
+    )
+
+
+def _place_extract_arguments(arguments: list, *, required: int, names: tuple[str, ...]) -> list:
+    """Place optional extract bounds without allowing a named value into the rule AST."""
+
+    positional: list[ConditionNode] = []
+    named: dict[str, ConditionNode] = {}
+    for argument in arguments:
+        if isinstance(argument, _NamedArgument):
+            if argument.name not in names or argument.name in named:
+                raise ValueError(f"unknown or repeated extract argument {argument.name!r}")
+            named[argument.name] = argument.value
+        elif named:
+            raise ValueError("positional arguments must come before named arguments")
+        else:
+            positional.append(argument)
+    if named and len(positional) != required:
+        raise ValueError(f"extract() needs {required} positional argument(s) before named bounds")
+    if not named:
+        return positional
+    placed = [*positional, *([Literal(None)] * len(names))]
+    for name, value in named.items():
+        placed[required + names.index(name)] = value
+    while isinstance(placed[-1], Literal) and placed[-1].value is None:
+        placed.pop()
+    return placed
 
 
 # Comprehension node types whose ``.variable`` binds a loop element inside their body.
@@ -389,9 +436,12 @@ class DSLTransformer(Transformer):
         parameters: tuple[ParameterSpec, ...] = ()
         condition = None
         collect = None
+        import_groups: tuple[ImportGroup, ...] = ()
 
         for arg in args:
-            if isinstance(arg, _VariableBindings):
+            if isinstance(arg, _Imports):
+                import_groups = tuple(arg)
+            elif isinstance(arg, _VariableBindings):
                 variables = arg
             elif isinstance(arg, _ParameterDeclarations):
                 parameters = tuple(arg)
@@ -425,10 +475,31 @@ class DSLTransformer(Transformer):
 
         if condition is None:
             raise ValueError("rule requires a condition")
+        shadowed = sorted({group.name for group in import_groups} & set(variables))
+        if shadowed:
+            raise ValueError(
+                "variables: "
+                + ", ".join(map(repr, shadowed))
+                + " names an import; rename the variable or the import"
+            )
         rule_obj = DSLRule(self._decode_string_token(name), metadata, condition, collect=collect)
         rule_obj.strings = strings
         rule_obj.parameters = parameters
+        rule_obj.import_groups = import_groups
         return rule_obj
+
+    def module(self, *rules):
+        """Parse one source containing one or more public rules."""
+        return tuple(rules)
+
+    @dsl_construct(name="imports")
+    def imports_block(self, *groups):
+        """Name public rules to call on a messages value in ``condition:``."""
+        return _Imports(groups)
+
+    def import_group(self, name, target):
+        """Parse one named public-rule import."""
+        return ImportGroup(str(name), self._decode_string_token(target))
 
     @dsl_construct(name="parameters")
     def parameters_block(self, *items):
@@ -625,6 +696,8 @@ class DSLTransformer(Transformer):
         at load rather than compiling to something unintended."""
         method = str(name)
         call_args = list(args) if args else []
+        if any(isinstance(arg, _NamedArgument) for arg in call_args) and method != "extract":
+            raise _positional_argument_error(call_args, f".{method}()")
 
         def apply_method(base):
             if isinstance(base, FunctionCall) and base.name == "model":
@@ -640,10 +713,35 @@ class DSLTransformer(Transformer):
                     args=call_args,
                     result_type=MODEL_OPERATION_TYPES[method],
                 )
+            if method == "transform":
+                return FunctionCall("_transform", [base, *call_args])
             if isinstance(base, Identifier) and base.name in self._METHOD_RECEIVERS:
                 if method == "extract":
-                    return FunctionCall(method, [base, *call_args])
+                    return FunctionCall(
+                        method,
+                        [
+                            base,
+                            *_place_extract_arguments(
+                                call_args, required=1, names=("left", "right")
+                            ),
+                        ],
+                    )
                 return FunctionCall(method, call_args)
+            if method == "extract":
+                return FunctionCall(
+                    "_extract_windows",
+                    [
+                        base,
+                        *_place_extract_arguments(
+                            call_args, required=1, names=("left", "right", "head")
+                        ),
+                    ],
+                )
+            if method == "spans" and (
+                (isinstance(base, Identifier) and base.name.startswith("$"))
+                or isinstance(base, StringSetQuantifier)
+            ):
+                return FunctionCall("_string_spans", [base, *call_args])
             # Constructed model input: message(role, content).add_message(role, content)...
             # builds a synthetic conversation for llm_score. The receiver is the message()
             # builder call (or a further add_message chain); normalize to a nested FunctionCall
@@ -701,6 +799,17 @@ class DSLTransformer(Transformer):
             left = BinaryOp("and", left, op)
         return left
 
+    @dsl_construct(name="conditional-value")
+    def conditional_value(self, chosen, predicate, fallback):
+        """Choose one of two compatible values using a Boolean predicate.
+
+        Only the selected branch is evaluated. Both branches must have compatible static
+        types. A Boolean conditional can be a rule condition; other values can feed a typed
+        comparison or model input.
+        """
+
+        return ConditionalValue(chosen, predicate, fallback)
+
     def description(self, desc):
         """Description."""
         return ("description", self._decode_string_token(desc))
@@ -755,7 +864,13 @@ class DSLTransformer(Transformer):
 
     @dsl_construct(name="addition")
     def add_op(self, left, right):
-        """Add two numeric values."""
+        """Add numbers or combine source-backed message selections in written order.
+
+        Message combination is available in typed model inputs. It preserves immutable values,
+        content, provenance, written order, transcript indexes, and tool identities. It normally
+        reuses message objects, but may return immutable relinked tool variants when independent
+        views must form one self-contained call/result graph; object identity is not guaranteed.
+        """
         return BinaryOp("+", left, right)
 
     @dsl_construct(name="subtraction")
@@ -774,6 +889,11 @@ class DSLTransformer(Transformer):
         if isinstance(right, list):
             right = Literal(right)
         return BinaryOp("in", left, right)
+
+    @dsl_construct(name="inside")
+    def inside_op(self, left, right):
+        """Test whether one span is covered by a span from the right-hand list."""
+        return BinaryOp("inside", left, right)
 
     @dsl_construct(name="capture")
     def in_op_with_capture(self, left, right, var):
@@ -797,11 +917,20 @@ class DSLTransformer(Transformer):
     @dsl_construct(name="function-call")
     def function_call(self, name, args=None):
         """Call a public Quarry function with positional arguments."""
-        return FunctionCall(str(name), args or [])
+        written = list(args or [])
+        if any(isinstance(arg, _NamedArgument) for arg in written):
+            if str(name) != "extract":
+                raise _positional_argument_error(written, f"{name}()")
+            written = _place_extract_arguments(written, required=2, names=("left", "right"))
+        return FunctionCall(str(name), written)
 
     def arguments(self, *args):
         """Arguments node."""
         return list(args)
+
+    def named_argument(self, name, value):
+        """Hold a named extract bound until its call places it."""
+        return _NamedArgument(str(name), value, name.line, name.column)
 
     def field_access(self, *fields):
         """Legacy compatibility helper (unused with postfix grammar)."""
@@ -911,7 +1040,7 @@ class DSLTransformer(Transformer):
         return sum(self._array_size(item) for item in value)
 
     @dsl_construct(name="filter-comprehension")
-    def filter_comp(self, output_var, var, collection, condition):
+    def filter_comp(self, output_var, var, collection, condition=None):
         """Keep collection items that satisfy a condition.
 
         In ``[msg for msg in user_messages if msg.content contains "sudo"]``, the result
@@ -928,14 +1057,21 @@ class DSLTransformer(Transformer):
         """
         if "params" in {str(output_var), str(var)}:
             raise ValueError("'params' is reserved for declared rule parameters")
+        if condition is None:
+            return self.map_comp(Identifier(str(output_var)), var, collection)
         return FilterComprehension(str(var), collection, condition, output_variable=str(output_var))
 
     @dsl_construct(name="map-comprehension")
     def map_comp(self, expression, var, collection, condition=None):
-        """Project each selected item for use as the first argument of ``join()``.
+        """Project selected items into messages or text values in written order.
 
-        The map is supported in ``message()`` content of a version 2 model input.
-        Its value and optional filter cannot call a model.
+        A message-valued map can be used as typed model input. A text-valued map is
+        supported as the first argument of ``join()`` in ``message()`` content.
+        The projection and optional filter cannot call a model. Message maps keep
+        source provenance, flatten each projected message sequence in order, and
+        apply ``max_comprehension_size`` to both source and output. Structural limits
+        always cap each map at 10,000 source/output items and 2,000,000 output text
+        characters; the existing constructed-message limits also apply.
         """
         if str(var) == "params":
             raise ValueError("'params' is reserved for declared rule parameters")

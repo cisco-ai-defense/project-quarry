@@ -19,12 +19,26 @@
 from __future__ import annotations
 
 import asyncio
+import heapq
+import json
 import math
-from dataclasses import dataclass, field
+import uuid
+from bisect import bisect_right
+from collections.abc import AsyncIterator, Iterable, Sequence
+from dataclasses import dataclass, field, replace
+from itertools import accumulate, chain
 from types import MethodType
 from typing import Any, cast
 
-from quarry.engine.atoms import ModelExpression
+from quarry.cache.keys import input_key
+from quarry.cache.message_values import BindingIdentity
+from quarry.engine.atoms import (
+    MAX_CONSTRUCTED_MESSAGES,
+    MAX_CONSTRUCTED_TEXT_CHARACTERS,
+    MAX_MESSAGE_MAP_CHARACTERS,
+    MAX_MESSAGE_MAP_ITEMS,
+    ModelExpression,
+)
 from quarry.engine.matchers import (
     MISSING,
     PURE_REGEX,
@@ -36,13 +50,34 @@ from quarry.engine.matchers import (
     match_contains,
     match_contains_any,
     match_regex,
+    matching_patterns,
     truth,
 )
 from quarry.engine.pacing import Pacer
+from quarry.engine.windows import kept_windows, render_windows
 from quarry.engine.witness import MAX_JUDGE_REASONS, ModelResultEvidence
+from quarry.integrations.adapter_message_transforms import apply_adapter_transform
+from quarry.integrations.content_transforms import (
+    apply_content_transform,
+    compiled_content_transform,
+)
+from quarry.integrations.message_readability import require_model_messages
 from quarry.safety.timer import raise_if_evaluation_expired
+from quarry.types.adapter_transforms import (
+    adapter_transform_reference,
+    adapter_transform_reference_parts,
+)
 from quarry.types.exceptions import MODEL_REFUSED, LLMError
-from quarry.types.messages import Messages
+from quarry.types.messages import Message, Messages, ToolCall, _synthetic_key
+from quarry.types.origins import (
+    Place,
+    SourceText,
+    field_part,
+    joined,
+    message_origin,
+    source_key,
+)
+from quarry.types.results import CollectionResult, InputText, ProducerRef, ResultItem, Span
 from quarry.types.text_resources import TextRef
 
 # The operator that keeps a comparison's meaning when its operands swap sides.
@@ -53,6 +88,8 @@ REFUSABLE_OPERATIONS = frozenset({"score", "complete"})
 
 # The binding that holds the field texts one map comprehension item has read.
 _ITEM_TEXTS = "\x00item_texts"
+_CONSTRUCTION_SCOPE = "\x00construction_scope"
+_BINDING_SCOPES = "\x00binding_scopes"
 
 
 @dataclass
@@ -104,6 +141,89 @@ def _finite(value: Any) -> Any:
     return value
 
 
+@dataclass(frozen=True, slots=True)
+class _BoundMessage:
+    """One scoped message together with the selected view that owns its variant."""
+
+    message: Message
+    view: Messages
+
+
+def _message_value_key(expression: ModelExpression, bindings: dict[str, Any], event) -> tuple:
+    """Name a source expression and the live bindings it actually reads, within this rule.
+
+    The digest preserves scalar types (unlike Python's True == 1), while binding wrappers
+    compare by identity and keep their objects alive only as long as this rule's memo.
+    """
+
+    names = set()
+    pending = [(expression, frozenset())]
+    while pending:
+        node, local_names = pending.pop()
+        if node.kind == "binding" and node.value not in local_names:
+            names.add(str(node.value))
+        for index, child in enumerate(node.children):
+            child_names = local_names
+            if node.kind in {"map", "message_map", "message_select", "split_any"} and index:
+                child_names = local_names | {str(node.value)}
+            pending.append((child, child_names))
+    identities = []
+    for name in sorted(names):
+        value = bindings.get(name, event.source if event is not None else None)
+        if isinstance(value, _BoundMessage):
+            identities.append((name, BindingIdentity(value.message)))
+            identities.append((name, BindingIdentity(value.view)))
+        else:
+            identities.append((name, BindingIdentity(value)))
+    scopes = bindings.get(_BINDING_SCOPES, {})
+    value_scope = max((scopes.get(name, ()) for name in names), key=len, default=())
+    return (
+        input_key(expression.content_key()),
+        tuple(identities),
+        value_scope,
+    )
+
+
+async def _evaluate_owned_value(expression, context, *, event, bindings, trace, regex_backend):
+    """Evaluate once, retaining the owning selection for an indexed or bound message."""
+
+    if expression.kind == "index":
+        base = await evaluate_model_expression(
+            expression.children[0],
+            context,
+            event=event,
+            bindings=bindings,
+            trace=trace,
+            regex_backend=regex_backend,
+        )
+        if base is MISSING:
+            return MISSING, None
+        index = int(expression.value)
+        try:
+            value = base[index]
+        except (IndexError, KeyError, TypeError):
+            return MISSING, None
+        return value, base._select_positions((index,)) if isinstance(base, Messages) else None
+    if expression.kind == "binding":
+        bound = bindings.get(str(expression.value))
+        if isinstance(bound, _BoundMessage):
+            return bound.message, bound.view
+    value = await evaluate_model_expression(
+        expression,
+        context,
+        event=event,
+        bindings=bindings,
+        trace=trace,
+        regex_backend=regex_backend,
+    )
+    if isinstance(value, Message):
+        transcript = context.conversation.messages
+        ordinal = value.message_index
+        if transcript._contains_root_ordinal(ordinal) and transcript._message_at(ordinal) is value:
+            return value, transcript._view_ordinals((ordinal,))
+    return value, None
+
+
 async def evaluate_model_expression(
     expression: ModelExpression,
     context,
@@ -112,6 +232,7 @@ async def evaluate_model_expression(
     bindings: dict[str, Any] | None = None,
     trace: ModelExpressionTrace | None = None,
     regex_backend: RegexBackend | None = None,
+    extraction_tails: list[Span] | None = None,
 ) -> Any:
     """Evaluate one compiler-validated expression against the active scan context."""
 
@@ -151,7 +272,8 @@ async def evaluate_model_expression(
     if kind == "binding":
         name = str(expression.value)
         if name in environment:
-            return environment[name]
+            value = environment[name]
+            return value.message if isinstance(value, _BoundMessage) else value
         if event is None:
             raise ValueError(f"model expression binding {name!r} has no current event")
         return event.source
@@ -159,6 +281,135 @@ async def evaluate_model_expression(
         return context.resource_manager.resolve_text(TextRef(str(expression.value)))
     if kind == "string_patterns":
         return tuple(str(child.value) for child in expression.children), str(expression.value)
+    if kind == "input_message":
+        return await _input_message(expression, context, event, environment, trace, regex_backend)
+    if kind == "string_spans":
+        return await _evaluate_string_spans(
+            expression, context, event, environment, trace, regex_backend, extraction_tails
+        )
+    if kind == "span_count":
+        spans = await evaluate_model_expression(
+            expression.children[0],
+            context,
+            event=event,
+            bindings=environment,
+            trace=trace,
+            regex_backend=regex_backend,
+        )
+        return len(spans.items)
+    if kind == "span_covered":
+        spans, inner = await _evaluate_children(
+            expression, context, event, environment, trace, regex_backend
+        )
+        if inner is MISSING:
+            return False
+        if not isinstance(spans, CollectionResult) or not isinstance(inner, Span):
+            raise TypeError("inside requires a span and a span collection")
+        _check_span_limit(context, len(spans.items), "span source items")
+        return _is_covered(_cover_index(item.value for item in spans.items), inner)
+    if kind == "view_spans":
+        value = await evaluate_model_expression(
+            expression.children[0],
+            context,
+            event=event,
+            bindings=environment,
+            trace=trace,
+            regex_backend=regex_backend,
+        )
+        return _view_spans(context.conversation.messages, value)
+    if kind == "place_of":
+        value = await evaluate_model_expression(
+            expression.children[0],
+            context,
+            event=event,
+            bindings=environment,
+            trace=trace,
+            regex_backend=regex_backend,
+        )
+        places = _view_spans(context.conversation.messages, value).items
+        return places[0].value if places else MISSING
+    if kind == "span_filter":
+        source = expression.children[0]
+        spans = await evaluate_model_expression(
+            source,
+            context,
+            event=event,
+            bindings=environment,
+            trace=trace,
+            regex_backend=regex_backend,
+            extraction_tails=extraction_tails,
+        )
+        if not isinstance(spans, CollectionResult):
+            raise TypeError("a span filter requires a span collection")
+        _check_span_limit(context, len(spans.items), "span filter input")
+        survivors = []
+        for item in spans.items:
+            if await _span_filter_holds(
+                expression, item.value, context, event, environment, trace, regex_backend
+            ):
+                survivors.append(item)
+        return replace(spans, items=tuple(survivors))
+    if kind in {"span_any", "span_all"}:
+        source, predicate = expression.children
+        wanted = kind == "span_any"
+        variable = str(expression.value)
+        async for span in _stream_quantifier_spans(
+            source, context, event, environment, trace, regex_backend
+        ):
+            raise_if_evaluation_expired()
+            held = truth(
+                await evaluate_model_expression(
+                    predicate,
+                    context,
+                    event=event,
+                    bindings={**environment, variable: span},
+                    trace=trace,
+                    regex_backend=regex_backend,
+                )
+            )
+            raise_if_evaluation_expired()
+            if held is wanted:
+                return wanted
+        raise_if_evaluation_expired()
+        return not wanted
+    if kind == "outermost":
+        spans = await evaluate_model_expression(
+            expression.children[0],
+            context,
+            event=event,
+            bindings=environment,
+            trace=trace,
+            regex_backend=regex_backend,
+            extraction_tails=extraction_tails,
+        )
+        if not isinstance(spans, CollectionResult):
+            raise TypeError("outermost() requires a span collection")
+        _check_span_limit(context, len(spans.items), "outermost() input")
+        return replace(spans, items=tuple(_outermost_spans(spans.items)))
+    if kind == "union":
+        lists = [
+            await evaluate_model_expression(
+                child,
+                context,
+                event=event,
+                bindings=environment,
+                trace=trace,
+                regex_backend=regex_backend,
+                extraction_tails=extraction_tails,
+            )
+            for child in expression.children
+        ]
+        if not all(isinstance(spans, CollectionResult) for spans in lists):
+            raise TypeError("union requires span collections")
+        for spans in lists:
+            _check_span_limit(context, len(spans.items), "union() input")
+        combined = _union_spans(lists)
+        _check_span_limit(context, len(combined.items), "union() result")
+        return combined
+    if kind == "extract_windows":
+        return await _evaluate_extract_windows(
+            expression, context, event, environment, trace, regex_backend
+        )
     if kind == "text_equals":
         # `=` on a field of a map comprehension item, as a rule step reads it: the text of a
         # value that is not missing or null, or for `= null` whether the value is missing or
@@ -174,6 +425,132 @@ async def evaluate_model_expression(
         if expression.value is None:
             return value is MISSING or value is None
         return value is not MISSING and value is not None and str(value) == expression.value
+
+    if kind in {"transform", "local_transform", "model_transform"}:
+        source = await evaluate_model_expression(
+            expression.children[0],
+            context,
+            event=event,
+            bindings=environment,
+            trace=trace,
+            regex_backend=regex_backend,
+        )
+        if not isinstance(source, Messages):
+            raise TypeError("content transform source must be Messages")
+        if not isinstance(expression.value, str):
+            raise TypeError("compiled content transform identity must be a string")
+        if kind == "transform":
+            return await apply_content_transform(
+                source, compiled_content_transform(expression.value)
+            )
+        name, alias = adapter_transform_reference_parts(expression.value, kind == "model_transform")
+        backend = context.resource_manager.inference_backend
+        if backend is None:
+            raise RuntimeError("transform backend is not initialized")
+        definition = backend.config.transforms.get(name)
+        if adapter_transform_reference(name, definition) != expression.value:
+            raise ValueError("transform configuration differs from its compiled reference")
+        part_count = 0
+
+        def record_part() -> None:
+            nonlocal part_count
+            part_count += 1
+
+        async def transform() -> Messages:
+            return await apply_adapter_transform(
+                source, backend, name, _on_part=record_part, _message_value=True
+            )
+
+        memo = getattr(context, "message_value_memo", None)
+        if kind == "local_transform" and memo is not None:
+            key = _message_value_key(expression, environment, event)
+            result = await memo.evaluate(key, transform, scope=key[-1])
+        else:
+            result = await transform()
+        if kind == "model_transform" and trace is not None and part_count:
+            # Evidence records logical reads, including cache hits, as other model calls do.
+            # Neither the source parts nor generated text leave this evaluation trace.
+            trace.calls.append(
+                (alias, "transform", (("transform", name), ("parts", part_count)), len(result))
+            )
+        return result
+
+    if kind == "conditional":
+        predicate = await evaluate_model_expression(
+            expression.children[0],
+            context,
+            event=event,
+            bindings=environment,
+            trace=trace,
+            regex_backend=regex_backend,
+        )
+        if predicate is not MISSING and not isinstance(predicate, bool):
+            raise TypeError("conditional value predicate must be boolean")
+        branch = expression.children[1] if predicate is True else expression.children[2]
+        return await evaluate_model_expression(
+            branch,
+            context,
+            event=event,
+            bindings=environment,
+            trace=trace,
+            regex_backend=regex_backend,
+        )
+
+    if kind == "concat":
+        parts = []
+        for child in expression.children:
+            parts.append(
+                await evaluate_model_expression(
+                    child,
+                    context,
+                    event=event,
+                    bindings=environment,
+                    trace=trace,
+                    regex_backend=regex_backend,
+                )
+            )
+        if any(not isinstance(part, Messages) for part in parts):
+            raise TypeError("message combination operands must be Messages")
+        if context.limits.enforce_limits:
+            count = sum(len(part) for part in parts)
+            limit = context.limits.max_comprehension_size
+            if count > limit:
+                raise ValueError(
+                    f"combined message selection has {count} items, exceeding "
+                    f"max_comprehension_size={limit}"
+                )
+        raise_if_evaluation_expired()
+        return await Messages._combine_async(cast(list[Messages], parts))
+
+    if kind in {"message_select", "message_map"}:
+        source = await evaluate_model_expression(
+            expression.children[0],
+            context,
+            event=event,
+            bindings=environment,
+            trace=trace,
+            regex_backend=regex_backend,
+        )
+        projection_trace = ModelExpressionTrace()
+
+        async def project() -> Messages:
+            return await _evaluate_message_selection(
+                expression, source, context, event, environment, projection_trace, regex_backend
+            )
+
+        memo = getattr(context, "message_value_memo", None)
+        if memo is None:
+            result = await project()
+        else:
+            key = _message_value_key(expression, environment, event)
+            result = await memo.evaluate(
+                key, project, reads=projection_trace.parameters, scope=key[-1]
+            )
+        if trace is not None:
+            for name, parameter in projection_trace.parameters:
+                if all(existing != name for existing, _ in trace.parameters):
+                    trace.parameters.append((name, parameter))
+        return result
 
     if kind == "field":
         base = await evaluate_model_expression(
@@ -218,9 +595,7 @@ async def evaluate_model_expression(
         except (IndexError, KeyError, TypeError):
             return MISSING
     if kind == "as_messages":
-        # A conversation message where messages are expected: the view of the conversation that
-        # holds only that message, or none when the message does not exist.
-        message = await evaluate_model_expression(
+        message, owner = await _evaluate_owned_value(
             expression.children[0],
             context,
             event=event,
@@ -228,10 +603,11 @@ async def evaluate_model_expression(
             trace=trace,
             regex_backend=regex_backend,
         )
-        transcript = context.conversation.messages
         if message is MISSING:
-            return transcript[0:0]
-        return transcript[message.message_index : message.message_index + 1]
+            return context.conversation.messages[0:0]
+        if not isinstance(message, Message) or owner is None:
+            raise ValueError("a promoted message is not present in its owning selection")
+        return owner
     if kind == "slice":
         base = await evaluate_model_expression(
             expression.children[0],
@@ -245,43 +621,76 @@ async def evaluate_model_expression(
         stop = expression.children[2].value
         return base[slice(start, stop)]
     if kind in {"message", "add_message"}:
-        offset = 0
-        messages = Messages()
-        if kind == "add_message":
-            messages = await evaluate_model_expression(
-                expression.children[0],
+        constructors = []
+        current = expression
+        while current.kind == "add_message":
+            constructors.append(current)
+            current = current.children[0]
+        if current.kind != "message":
+            raise ValueError("constructed message chain has an invalid receiver")
+        constructors.append(current)
+        constructors.reverse()
+
+        specifications = []
+        construction_source = None
+        for index, constructor in enumerate(constructors):
+            if index and index % 16 == 0:
+                await asyncio.sleep(0)
+            raise_if_evaluation_expired()
+            offset = 0 if constructor.kind == "message" else 1
+            role = constructor.children[offset].value
+            content_expression = constructor.children[offset + 1]
+            # A field is read from its owner here, so the explain record can point at the owner.
+            field_read = content_expression.kind == "field"
+            content, owner_view = await _evaluate_owned_value(
+                content_expression.children[0] if field_read else content_expression,
                 context,
                 event=event,
                 bindings=environment,
                 trace=trace,
                 regex_backend=regex_backend,
             )
-            offset = 1
-        role = expression.children[offset].value
-        content_expression = expression.children[offset + 1]
-        # A field is read from its owner here, so the explain record can point at the owner.
-        field_read = content_expression.kind == "field"
-        content = owner = await evaluate_model_expression(
-            content_expression.children[0] if field_read else content_expression,
-            context,
-            event=event,
-            bindings=environment,
-            trace=trace,
-            regex_backend=regex_backend,
+            owner = content
+            if field_read and owner is not MISSING:
+                content = field_access(owner, str(content_expression.value))
+            # Missing and null fields omit a turn. An explicitly empty string is still an
+            # authored message and remains distinct in model input and cache identity.
+            if content is MISSING or content is None:
+                continue
+            if not isinstance(content, str):
+                raise TypeError("model message content must resolve to a string")
+            provenance = None
+            if field_read:
+                _record_pieces(trace, context, [(owner, content)], content_expression)
+                if isinstance(owner, Message) and content_expression.value == "content":
+                    provenance = owner._content_provenance()
+                    if any(segment.sources or segment.parts for segment in provenance):
+                        candidate = None if owner_view is None else owner_view._root._source_root
+                        if candidate is None:
+                            raise ValueError("copied content must retain its owning source")
+                        if construction_source is not None and candidate is not construction_source:
+                            raise ValueError("copied content must share one canonical source")
+                        construction_source = candidate
+            specifications.append(
+                (
+                    str(role),
+                    content,
+                    (id(constructor), *environment.get(_CONSTRUCTION_SCOPE, (0,))),
+                    provenance,
+                )
+            )
+        raise_if_evaluation_expired()
+        base = (
+            Messages()
+            if construction_source is None
+            else Messages._from_items(
+                (),
+                construction_source._tool_call_types,
+                construction_source._max_nesting_depth,
+                source_root=construction_source,
+            )
         )
-        if field_read and owner is not MISSING:
-            content = field_access(owner, str(content_expression.value))
-        # A turn with no content (a message that does not exist, a missing, null, or empty field)
-        # is omitted, not built: a different turn of the same chain can still have content, as a
-        # populated join() alongside an empty one. The chain as a whole has no content only when
-        # every turn does (checked where the built value is consumed).
-        if content is MISSING or content is None or content == "":
-            return messages
-        if not isinstance(content, str):
-            raise TypeError("model message content must resolve to a string")
-        if field_read:
-            _record_pieces(trace, context, [(owner, content)], content_expression)
-        return messages.add_message(str(role), content)
+        return base._add_synthetic_messages(tuple(specifications))
 
     if kind in {"refused", "if_refused"}:
         try:
@@ -477,12 +886,121 @@ async def evaluate_model_expression(
     raise ValueError(f"unknown model expression operation {kind!r}")
 
 
-def _trace_operand(expression: ModelExpression, value: Any, context) -> Any:
-    """Project a comparison operand without exposing a text parameter."""
+async def _evaluate_message_selection(
+    expression, source, context, event, environment, trace, regex_backend
+):
+    """Compute one bounded map value with scoped callbacks and source ownership."""
 
-    if expression.kind != "parameter":
-        return value
-    return _parameter_trace_value(context, str(expression.value), value)
+    kind = expression.kind
+    if kind == "message_select" and not isinstance(source, Messages):
+        raise TypeError("message selection source must be Messages")
+    if source is MISSING or source is None:
+        return context.conversation.messages[:0]
+    if not isinstance(source, Sequence) or isinstance(source, str | bytes | bytearray):
+        raise TypeError("message map source must be a structured collection")
+    if kind == "message_map" and len(source) > MAX_MESSAGE_MAP_ITEMS:
+        raise ValueError(f"message map source exceeds {MAX_MESSAGE_MAP_ITEMS} items")
+    limit = context.limits.max_comprehension_size
+    if context.limits.enforce_limits and len(source) > limit:
+        raise ValueError(
+            f"message selection source has {len(source)} items, exceeding "
+            f"max_comprehension_size={limit}"
+        )
+    variable = str(expression.value)
+    positions: list[int] = []
+    parts: list[Messages] = []
+    output_count = output_characters = 0
+    constructed_keys: set[tuple[str, object]] = set()
+    constructed_characters = 0
+    pacer = Pacer()
+    for position, item in enumerate(source):
+        raise_if_evaluation_expired()
+        if pacer.due():
+            await asyncio.sleep(0)
+        item_environment = {
+            **environment,
+            variable: _BoundMessage(item, source[position : position + 1])
+            if isinstance(source, Messages)
+            else item,
+        }
+        item_scope = (*environment.get(_CONSTRUCTION_SCOPE, ()), id(expression), position)
+        item_environment[_BINDING_SCOPES] = {
+            **environment.get(_BINDING_SCOPES, {}),
+            variable: item_scope,
+        }
+        item_environment[_CONSTRUCTION_SCOPE] = item_scope
+        memo = getattr(context, "message_value_memo", None)
+        try:
+            predicate = await evaluate_model_expression(
+                expression.children[1],
+                context,
+                event=event,
+                bindings=item_environment,
+                trace=trace,
+                regex_backend=regex_backend,
+            )
+            if predicate is not MISSING and not isinstance(predicate, bool):
+                raise TypeError("message selection predicate must be boolean")
+            if predicate is True:
+                if kind == "message_select":
+                    positions.append(position)
+                    continue
+                part = await evaluate_model_expression(
+                    expression.children[2],
+                    context,
+                    event=event,
+                    bindings=item_environment,
+                    trace=trace,
+                    regex_backend=regex_backend,
+                )
+                if not isinstance(part, Messages):
+                    raise TypeError("message map values must be Messages")
+                output_count += len(part)
+                if output_count > MAX_MESSAGE_MAP_ITEMS:
+                    raise ValueError(f"message map output exceeds {MAX_MESSAGE_MAP_ITEMS} items")
+                if context.limits.enforce_limits and output_count > limit:
+                    raise ValueError(f"message map output exceeds max_comprehension_size={limit}")
+                for selected in part:
+                    raise_if_evaluation_expired()
+                    if pacer.due():
+                        await asyncio.sleep(0)
+                    output_characters += len(selected.content)
+                    if output_characters > MAX_MESSAGE_MAP_CHARACTERS:
+                        raise ValueError(
+                            f"message map output exceeds {MAX_MESSAGE_MAP_CHARACTERS} characters"
+                        )
+                    key = _synthetic_key(selected)
+                    if key is not None and key not in constructed_keys:
+                        constructed_keys.add(key)
+                        constructed_characters += len(selected.content)
+                        if len(constructed_keys) > MAX_CONSTRUCTED_MESSAGES:
+                            raise ValueError(
+                                f"message map exceeds {MAX_CONSTRUCTED_MESSAGES} constructed messages"
+                            )
+                        if constructed_characters > MAX_CONSTRUCTED_TEXT_CHARACTERS:
+                            raise ValueError(
+                                "message map constructed text exceeds "
+                                f"{MAX_CONSTRUCTED_TEXT_CHARACTERS} characters"
+                            )
+                parts.append(part)
+        finally:
+            if memo is not None:
+                memo.release_scope(item_scope)
+    if kind == "message_select":
+        return source._select_positions(positions)
+    return await Messages._combine_async(parts, _mapped=True)
+
+
+def _trace_operand(expression: ModelExpression, value: Any, context) -> Any:
+    """Keep numeric operands and authored literals, omitting computed text from evidence."""
+
+    if type(value) is int and not -(2**63) <= value < 2**63:
+        return str(value)
+    if expression.kind == "parameter":
+        return _parameter_trace_value(context, str(expression.value), value)
+    if isinstance(value, str) and expression.kind not in {"literal", "integer"}:
+        return "«redacted»"
+    return value
 
 
 def _parameter_trace_value(context, name: str, value: Any) -> Any:
@@ -520,13 +1038,15 @@ def _split_comparator(expression: ModelExpression, context) -> tuple[str | None,
 def _span_of(messages: Messages, transcript: Messages) -> dict[str, Any]:
     """Return the span of the scanned transcript an input covers, first message to last.
 
-    Messages a rule built with ``message(...)`` have their own root, so their indexes are
-    not transcript positions; such an input is marked ``constructed``.
+    A mixed input retains its source envelope and is also marked as containing constructed text.
     """
 
-    if not messages.shares_root_with(transcript):
+    if not (messages.shares_root_with(transcript) or messages.shares_source_with(transcript)):
         return {"constructed": True}
-    return messages.span.to_dict()
+    result = messages.span.to_dict()
+    if not messages.shares_root_with(transcript):
+        result["constructed"] = True
+    return result
 
 
 def _chunk_spans(
@@ -536,14 +1056,12 @@ def _chunk_spans(
 
     if not split_context:
         return None, _span_of(chunk, transcript)
-    own = chunk._select_ordinals(
-        ordinal for ordinal in chunk._ordinals if ordinal not in split_context._ordinals
-    )
+    own = chunk[len(split_context) :]
     return _span_of(split_context, transcript), _span_of(own, transcript)
 
 
 def _contains_model_call(expression: ModelExpression) -> bool:
-    return expression.kind == "model_call" or any(
+    return expression.kind in {"model_call", "model_transform"} or any(
         _contains_model_call(child) for child in expression.children
     )
 
@@ -570,6 +1088,627 @@ async def _evaluate_children(
         regex_backend=regex_backend,
     )
     return left, right
+
+
+def _check_span_limit(context, count: int, what: str) -> None:
+    limits = context.limits
+    if limits.enforce_limits and count > limits.max_comprehension_size:
+        raise ValueError(
+            f"{what} has at least {count} items, exceeding "
+            f"max_comprehension_size={limits.max_comprehension_size}"
+        )
+
+
+async def _input_message(expression, context, event, environment, trace, regex_backend) -> Messages:
+    """Project an input item's ordered content fields into one located message."""
+
+    section = str(expression.value)
+    role, order, *parts = expression.children
+    owner = await evaluate_model_expression(
+        parts[0].children[0],
+        context,
+        event=event,
+        bindings=environment,
+        trace=trace,
+        regex_backend=regex_backend,
+    )
+    if owner is MISSING or owner is None:
+        return Messages()
+    item = (
+        None
+        if section in getattr(context, "extension_state_values", {})
+        else field_access(owner, "id")
+    )
+    source = InputText(
+        section,
+        None if item is MISSING else item,
+        tuple(str(order.value).split("\x1f")),
+    )
+    pieces = []
+    for part in parts:
+        name = str(part.value)
+        value = field_access(owner, name)
+        if value is not MISSING and value is not None and value != "":
+            if not isinstance(value, str):
+                raise TypeError(f"input content field {name!r} must be text")
+            pieces.append((value, Place(0, name, 0, owner, source)))
+    if not pieces:
+        return Messages()
+    origin = pieces[0][1] if len(pieces) == 1 else joined(pieces)
+    return Messages.message_parts(str(role.value), [text for text, _ in pieces], origin)
+
+
+def _conversation_positions(transcript: Messages) -> dict[int, int]:
+    """Place messages and their calls in conversation order."""
+
+    positions = {}
+    position = 0
+    for message in transcript._root._items:
+        positions[id(message)] = position
+        position += 1
+        for call in getattr(message, "tool_calls", ()):
+            positions[id(call)] = position
+            position += 1
+    return positions
+
+
+def _view_source_texts(
+    transcript: Messages, view: Messages, *, include_calls: bool = True
+) -> list[SourceText]:
+    """Locate the text of every selected message in the scanned chat or an input."""
+
+    located = []
+    positions = _conversation_positions(transcript)
+    for position, message in enumerate(view):
+        ordinal = view._ordinals[position]
+        origin = view._root._origins[ordinal]
+        if origin is None:
+            if not view.shares_source_with(transcript):
+                raise ValueError("a string's spans read only text of the scanned input")
+            if ordinal >= len(transcript._root._items):
+                raise ValueError("a string's spans need a canonical source message")
+            original = transcript._root._items[ordinal]
+            if view._root._items[ordinal] is not original:
+                raise ValueError("a string's spans need a canonical source message")
+            origin = Place(positions[id(original)], "", 0, original)
+        origin = message_origin(message, origin)
+        located.append(SourceText(message.content, origin, ordinal))
+        if include_calls and view.shares_root_with(transcript):
+            for call in getattr(message, "tool_calls", ()):
+                position = positions[id(call)]
+                located.extend(
+                    SourceText(text, Place(position, name, 0, call), ordinal)
+                    for name, text in call.texts()
+                )
+    return located
+
+
+async def _span_source_texts(
+    text_source, context, event, environment, trace, regex_backend
+) -> list[SourceText]:
+    if text_source.kind == "call_texts":
+        calls = await evaluate_model_expression(
+            text_source.children[0],
+            context,
+            event=event,
+            bindings=environment,
+            trace=trace,
+            regex_backend=regex_backend,
+        )
+        if calls is MISSING or calls is None:
+            return []
+        if isinstance(calls, ToolCall):
+            calls = (calls,)
+        elif not isinstance(calls, list | tuple):
+            raise TypeError("a string's call spans require a tool call or tool-call list")
+        positions = _conversation_positions(context.conversation.messages)
+        texts = []
+        for call in calls:
+            if not isinstance(call, ToolCall) or id(call) not in positions:
+                raise ValueError("a string's call spans require calls of the scanned input")
+            texts.extend(
+                SourceText(text, Place(positions[id(call)], name, 0, call), call.message_index)
+                for name, text in call.texts()
+            )
+        return texts
+    if text_source.kind == "span_text":
+        owner, selection = await _evaluate_owned_value(
+            text_source.children[0],
+            context,
+            event=event,
+            bindings=environment,
+            trace=trace,
+            regex_backend=regex_backend,
+        )
+        if owner is MISSING or owner is None:
+            return []
+        field = str(text_source.value)
+        transcript = context.conversation.messages
+        positions = _conversation_positions(transcript)
+        if isinstance(owner, Message) and field in {"content", "result"}:
+            if selection is None:
+                raise ValueError("a string's spans need the message's owning selection")
+            return _view_source_texts(transcript, selection, include_calls=False)
+        if isinstance(owner, ToolCall) and id(owner) in positions:
+            position = positions[id(owner)]
+            return [
+                SourceText(text, Place(position, name, 0, owner), owner.message_index)
+                for name, text in owner.argument_texts(field)
+            ]
+        raise ValueError("a string's spans need a located input item or conversation message")
+    view = await evaluate_model_expression(
+        text_source,
+        context,
+        event=event,
+        bindings=environment,
+        trace=trace,
+        regex_backend=regex_backend,
+    )
+    if view is MISSING or view is None:
+        return []
+    if not isinstance(view, Messages):
+        raise TypeError("a string's spans read Messages or one item's text")
+    return _view_source_texts(context.conversation.messages, view)
+
+
+async def _pattern_spans(
+    expression,
+    context,
+    event,
+    environment,
+    trace,
+    regex_backend,
+    *,
+    ordered=False,
+    extraction_tails=None,
+) -> AsyncIterator[Span]:
+    text_source, *pattern_sources = expression.children
+    texts = await _span_source_texts(text_source, context, event, environment, trace, regex_backend)
+    pattern_sets = [
+        await evaluate_model_expression(child, context, regex_backend=regex_backend)
+        for child in pattern_sources
+    ]
+    patterns = [
+        (pattern, Modifiers.from_flags(flags)) for names, flags in pattern_sets for pattern in names
+    ]
+    matches = _match_text_spans(texts, patterns, regex_backend, context, extraction_tails)
+    if ordered and not _span_texts_are_ordered(texts):
+        # A transformed or reordered source can map matches backwards. It must be sorted
+        # before an ordered consumer can decide which span to return first.
+        found = []
+        async for span in matches:
+            _check_span_limit(context, len(found) + 1, f"{expression.value}.spans() spans")
+            found.append(span)
+        found.sort(key=_containment_ends)
+        raise_if_evaluation_expired()
+        for span in found:
+            yield span
+    else:
+        async for span in matches:
+            yield span
+
+
+def _span_texts_are_ordered(texts: list[SourceText]) -> bool:
+    previous_end = None
+    for text in texts:
+        raise_if_evaluation_expired()
+        if not isinstance(text.origin, Place):
+            return False
+        start, end = _containment_ends(text.span(0, len(text.text)))
+        # Precision tie-breakers describe matched bounds; text order uses the offsets alone.
+        if previous_end is not None and start[:-1] < previous_end:
+            return False
+        previous_end = end[:-1]
+    return True
+
+
+async def _match_text_spans(
+    texts, patterns, regex_backend, context, extraction_tails
+) -> AsyncIterator[Span]:
+    pacer = Pacer(every=64)
+    for text in texts:
+        raise_if_evaluation_expired()
+        counts: dict[int, int] = {}
+        for (begin, end), matched in matching_patterns(text.text, patterns, regex=regex_backend):
+            if pacer.due():
+                await asyncio.sleep(0)
+            raise_if_evaluation_expired()
+            if extraction_tails is not None and _past_extract_match_limit(counts, matched):
+                _check_span_limit(context, len(extraction_tails) + 1, "text.extract() tails")
+                extraction_tails.append(text.rest(text.span(begin, end)))
+                break
+            yield text.span(begin, end)
+        raise_if_evaluation_expired()
+
+
+async def _evaluate_string_spans(
+    expression, context, event, environment, trace, regex_backend, extraction_tails=None
+):
+    producer = str(expression.value)
+    run_uuid = uuid.uuid4()
+    items = []
+    async for span in _pattern_spans(
+        expression,
+        context,
+        event,
+        environment,
+        trace,
+        regex_backend,
+        extraction_tails=extraction_tails,
+    ):
+        _check_span_limit(context, len(items) + 1, f"{producer}.spans() spans")
+        identity = json.dumps(
+            [
+                producer,
+                span.position,
+                span.field,
+                span.start,
+                span.end_position,
+                span.end_field,
+                span.end,
+                *(span._found or ()),
+            ]
+        )
+        items.append(ResultItem(item_id=str(uuid.uuid5(run_uuid, identity)), value=span))
+    return CollectionResult(
+        output_type="span_collection",
+        category=None,
+        source=ProducerRef(kind="pattern", name=producer, run_id=str(run_uuid)),
+        items=tuple(items),
+    )
+
+
+async def _span_filter_holds(expression, span, context, event, environment, trace, regex_backend):
+    _, local, model = expression.children
+    scope = {**environment, str(expression.value): span}
+    for test in (local, model):
+        if test.kind == "absent":
+            continue
+        raise_if_evaluation_expired()
+        if not truth(
+            await evaluate_model_expression(
+                test, context, event=event, bindings=scope, trace=trace, regex_backend=regex_backend
+            )
+        ):
+            return False
+    return True
+
+
+def _can_stream_in_order(expression: ModelExpression) -> bool:
+    if expression.kind == "string_spans":
+        return True
+    if expression.kind in {"span_filter", "outermost"}:
+        return _can_stream_in_order(expression.children[0])
+    return expression.kind == "union" and all(map(_can_stream_in_order, expression.children))
+
+
+async def _stream_quantifier_spans(
+    expression, context, event, environment, trace, regex_backend, *, ordered=False
+) -> AsyncIterator[Span]:
+    kind = expression.kind
+    children = expression.children
+    arguments = (context, event, environment, trace, regex_backend)
+    raise_if_evaluation_expired()
+    # A Boolean reader can consume pattern spans under the rule deadline without
+    # building a list. The collection limit still applies to materialized inputs.
+    if kind == "string_spans":
+        async for span in _pattern_spans(expression, *arguments, ordered=ordered):
+            yield span
+        return
+    if kind == "span_filter":
+        async for span in _stream_quantifier_spans(children[0], *arguments, ordered=ordered):
+            if await _span_filter_holds(expression, span, *arguments):
+                yield span
+        return
+    if kind == "union" and _can_stream_in_order(expression):
+        streams = [_stream_quantifier_spans(child, *arguments, ordered=True) for child in children]
+        async for span in _merge_span_streams(streams):
+            yield span
+        return
+    if kind == "outermost" and _can_stream_in_order(expression):
+        spans = _stream_quantifier_spans(children[0], *arguments, ordered=True)
+        async for span in _outermost_stream(spans):
+            yield span
+        return
+    spans = await evaluate_model_expression(
+        expression,
+        context,
+        event=event,
+        bindings=environment,
+        trace=trace,
+        regex_backend=regex_backend,
+    )
+    if not isinstance(spans, CollectionResult):
+        raise TypeError("a span quantifier requires a span collection")
+    _check_span_limit(context, len(spans.items), "span quantifier input")
+    for item in spans.items:
+        raise_if_evaluation_expired()
+        yield item.value
+
+
+async def _merge_span_streams(streams: list[AsyncIterator[Span]]) -> AsyncIterator[Span]:
+    # Only pattern-derived sources stream here. Their spans all have the same (absent) score.
+    heads = []
+    for index, stream in enumerate(streams):
+        head = await anext(stream, None)
+        if head is not None:
+            heapq.heappush(heads, (_containment_ends(head), index, head))
+    previous = None
+    seen: set[Span] = set()
+    while heads:
+        raise_if_evaluation_expired()
+        key, index, span = heapq.heappop(heads)
+        if key != previous:
+            seen.clear()
+            previous = key
+        if span not in seen:
+            seen.add(span)
+            yield span
+        head = await anext(streams[index], None)
+        if head is not None:
+            heapq.heappush(heads, (_containment_ends(head), index, head))
+
+
+async def _outermost_stream(spans: AsyncIterator[Span]) -> AsyncIterator[Span]:
+    best: tuple[_SpanPoint, _SpanPoint, Span] | None = None
+    furthest = None
+    async for span in spans:
+        raise_if_evaluation_expired()
+        start, end = _containment_ends(span)
+        if best is not None and start != best[0]:
+            if furthest is None or best[1] > furthest:
+                furthest = best[1]
+                yield best[2]
+            best = None
+        if best is None or end > best[1]:
+            best = start, end, span
+    if best is not None and (furthest is None or best[1] > furthest):
+        yield best[2]
+
+
+_SpanPoint = tuple[str, int, tuple[int, int, str], int, float]
+
+
+def _span_ends(span: Span) -> tuple[_SpanPoint, _SpanPoint]:
+    low, high = span._found or (0, math.inf)
+    key = source_key(span.source)
+    if span.source is not None:
+        key += f"\x00owner:{id(span._source)}"
+    start = (key, span.position, field_part(span._source, span.field, span.source), span.start, low)
+    end = (
+        key,
+        span.end_position,
+        field_part(span._source, span.end_field, span.source),
+        span.end,
+        high,
+    )
+    return start, end
+
+
+def _containment_ends(span: Span) -> tuple[_SpanPoint, _SpanPoint]:
+    call = span._source
+    position = span.position
+    if isinstance(call, ToolCall) and position == span.end_position:
+        key = source_key(span.source)
+        if span.source is not None:
+            key += f"\x00owner:{id(span._source)}"
+        if span._whole_call:
+            return (key, position, (-1, 0, ""), 0, 0), (key, position, (1, 0, ""), 0, math.inf)
+        if span.field.startswith("arguments.") and span.end_field.startswith("arguments."):
+            low, high = call._argument_bounds(span.field, span.start, span.end_field, span.end)
+            part = field_part(call, "raw_arguments", None)
+            found_start, found_end = span._found or (0, math.inf)
+            return (key, position, part, low, found_start), (key, position, part, high, found_end)
+    return _span_ends(span)
+
+
+def _cover_index(spans: Iterable[Span]) -> tuple[list[_SpanPoint], list[_SpanPoint]]:
+    ranges = sorted(_containment_ends(span) for span in spans)
+    return [start for start, _ in ranges], list(accumulate((end for _, end in ranges), max))
+
+
+def _is_covered(index: tuple[list[_SpanPoint], list[_SpanPoint]], inner: Span) -> bool:
+    starts, furthest = index
+    start, end = _containment_ends(inner)
+    position = bisect_right(starts, start) - 1
+    return position >= 0 and furthest[position] >= end
+
+
+def _view_spans(transcript: Messages, value: Any) -> CollectionResult[Span]:
+    run_uuid = uuid.uuid4()
+    positions = _conversation_positions(transcript)
+    views = value if isinstance(value, list | tuple) else () if value is MISSING else (value,)
+    places: list[Span] = []
+    for view in views:
+        if view is None or view is MISSING:
+            continue
+        if isinstance(view, Messages):
+            if (
+                view.shares_root_with(transcript)
+                and not view._position_variants
+                and not view._segments
+            ):
+                # A run of adjacent selected messages occupies one conversation range.
+                runs: list[list[int]] = []
+                for ordinal in view._ordinals:
+                    if runs and runs[-1][-1] + 1 == ordinal:
+                        runs[-1].append(ordinal)
+                    else:
+                        runs.append([ordinal])
+                for run in runs:
+                    first, last = run[0], run[-1]
+                    places.append(
+                        Span(
+                            first,
+                            0,
+                            len(view._message_at(last).content),
+                            end_message_index=last,
+                            place_position=positions[id(transcript._root._items[first])],
+                            end_place_position=positions[id(transcript._root._items[last])],
+                        )
+                    )
+            else:
+                texts = _view_source_texts(transcript, view, include_calls=False)
+                places.extend(text.span(0, len(text.text)) for text in texts if text.text)
+            continue
+        if isinstance(view, ToolCall) and id(view) in positions:
+            texts = view.texts() or (("raw_arguments", view.raw_arguments),)
+            span = Span(
+                view.message_index,
+                0,
+                len(texts[-1][1]),
+                source_field=texts[0][0],
+                end_source_field=texts[-1][0],
+                _whole_call=True,
+                place_position=positions[id(view)],
+            )
+            places.append(span._bind_to_source(view))
+            continue
+        ordinal = getattr(view, "message_index", None)
+        if (
+            isinstance(ordinal, int)
+            and 0 <= ordinal < len(transcript._root._items)
+            and transcript._root._items[ordinal] is view
+        ):
+            places.append(
+                Span(
+                    ordinal,
+                    0,
+                    len(view.content),
+                    place_position=positions[id(view)],
+                )._bind_to_source(view)
+            )
+            continue
+        raise ValueError("a view's spans require scanned or located text")
+    places.sort(key=lambda span: _span_ends(span)[0])
+    items = tuple(
+        ResultItem(
+            item_id=str(uuid.uuid5(run_uuid, json.dumps(span.to_dict(), sort_keys=True))),
+            value=span,
+        )
+        for span in places
+    )
+    return CollectionResult(
+        output_type="span_collection",
+        category=None,
+        source=ProducerRef(kind="view", name="view", run_id=str(run_uuid)),
+        items=items,
+    )
+
+
+def _score(span: Span) -> float:
+    return -1.0 if span.score is None else span.score.value
+
+
+def _union_spans(lists: list[CollectionResult[Span]]) -> CollectionResult[Span]:
+    kept: dict[tuple[Span, int | None], tuple[int, ResultItem[Span]]] = {}
+    for order, item in enumerate(item for spans in lists for item in spans.items):
+        unscored = replace(item.value, score=None)
+        key = (unscored, id(unscored._source) if unscored.source is not None else None)
+        earlier = kept.get(key)
+        if earlier is None or _score(item.value) > _score(earlier[1].value):
+            kept[key] = (order if earlier is None else earlier[0], item)
+    items = [item for _, item in sorted(kept.values(), key=lambda pair: pair[0])]
+    items.sort(key=lambda item: _containment_ends(item.value))
+    categories = {spans.category for spans in lists}
+    return CollectionResult(
+        output_type="span_collection",
+        category=categories.pop() if len(categories) == 1 else None,
+        source=ProducerRef(kind="union", name="union", run_id=str(uuid.uuid4())),
+        items=tuple(items),
+    )
+
+
+def _outermost_spans(items: tuple[ResultItem[Span], ...]) -> list[ResultItem[Span]]:
+    longest: dict[_SpanPoint, tuple[_SpanPoint, int]] = {}
+    for index, item in enumerate(items):
+        start, end = _containment_ends(item.value)
+        best = longest.get(start)
+        if (
+            best is None
+            or end > best[0]
+            or (end == best[0] and _score(item.value) > _score(items[best[1]].value))
+        ):
+            longest[start] = (end, index)
+    kept = []
+    furthest: _SpanPoint | None = None
+    for start in sorted(longest):
+        end, index = longest[start]
+        if furthest is None or end > furthest:
+            kept.append(items[index])
+            furthest = end
+    return kept
+
+
+async def _evaluate_extract_windows(expression, context, event, environment, trace, regex_backend):
+    text_source, spans_source, *bounds = expression.children
+    texts = await _span_source_texts(text_source, context, event, environment, trace, regex_backend)
+    if not texts:
+        return MISSING
+    # Preserve overflow text separately so span filters and outermost() cannot discard it.
+    extraction_tails: list[Span] = []
+    spans = await evaluate_model_expression(
+        spans_source,
+        context,
+        event=event,
+        bindings=environment,
+        trace=trace,
+        regex_backend=regex_backend,
+        extraction_tails=extraction_tails,
+    )
+    if not isinstance(spans, CollectionResult):
+        raise TypeError("text.extract() requires a span collection")
+    _check_span_limit(context, len(spans.items) + len(extraction_tails), "text.extract() spans")
+    left, right, head = [
+        await evaluate_model_expression(
+            bound,
+            context,
+            event=event,
+            bindings=environment,
+            trace=trace,
+            regex_backend=regex_backend,
+        )
+        for bound in bounds
+    ]
+    if any(
+        isinstance(value, bool) or not isinstance(value, int) or value < 0
+        for value in (left, right, head)
+    ):
+        raise ValueError("text.extract() bounds must be non-negative integers")
+    by_place: dict[tuple[object, object], SourceText] = {
+        (text.origin.position, text.origin.field)
+        if isinstance(text.origin, Place)
+        else ("found", text.origin): text
+        for text in texts
+    }
+    ranges = {place: [] for place in by_place}
+    for span in chain((item.value for item in spans.items), extraction_tails):
+        found = span._found_in
+        key = ("found", found[0]) if found is not None else (span.position, span.field)
+        text = by_place.get(key)
+        offsets = None if text is None else text.offsets(span)
+        if offsets is None:
+            raise ValueError("text.extract() span is outside the text it cuts")
+        ranges[key].append(offsets)
+    rendered = []
+    for key, text in by_place.items():
+        windows = kept_windows(text.text, ranges[key], left, right, head)
+        rendered.append(text.text if windows is None else render_windows(text.text, windows))
+        if trace is not None and windows is not None:
+            trace.input_pieces.extend(
+                piece for begin, end in windows for piece in text.pieces(begin, end)
+            )
+    return "\n".join(rendered)
+
+
+def _past_extract_match_limit(counts: dict[int, int], matched: tuple[int, ...]) -> bool:
+    """Check the extraction budget separately for each pattern in the current text."""
+    for index in matched:
+        count = counts.get(index, 0) + 1
+        counts[index] = count
+        if count > 256:
+            return True
+    return False
 
 
 async def _evaluate_model_call(expression, context, event, bindings, trace, regex_backend) -> Any:
@@ -620,6 +1759,12 @@ async def _dispatch_model_call(expression, alias, operation, arguments, context,
     if backend is None:
         raise RuntimeError("model inference backend is not initialized")
 
+    # Custom backends receive canonical selections too. Guard every selection, including
+    # split context, before handing control to host code.
+    for argument in arguments:
+        if isinstance(argument, Messages):
+            await require_model_messages(argument, standalone=operation != "split")
+
     if operation == "score":
         messages, constitution, *optional = arguments
         # Legacy/custom backends keep their numeric contract. The built-in backend can
@@ -664,10 +1809,15 @@ async def _dispatch_model_call(expression, alias, operation, arguments, context,
         return result
     if operation == "spans":
         messages, threshold = arguments
-        if not isinstance(messages, Messages) or not messages.shares_root_with(
-            context.conversation.messages
+        if not isinstance(messages, Messages):
+            raise TypeError("model().spans() input must be Messages")
+        if not messages.shares_source_with(context.conversation.messages) and not all(
+            messages._root._origins[ordinal] is not None
+            or _synthetic_key(messages._message_at(ordinal)) is not None
+            for ordinal in messages._ordinals
         ):
-            raise ValueError("model().spans() input must be a view of the original conversation")
+            raise ValueError("model().spans() input must read located text")
+        messages.assert_self_contained()
         return await backend.model_span_messages(
             alias,
             messages,
@@ -834,6 +1984,7 @@ def build_model_result_evidence(
         refusals=trace.refusals,
         judge_reasons=trace.judge_reasons,
         omitted_judge_reasons=trace.omitted_judge_reasons,
+        call_count=len(trace.calls),
     )
 
 
@@ -907,12 +2058,17 @@ async def _evaluate_model_text(expression, context, event, bindings, trace, rege
     passed = _filter_results(context, keep, variable, regex_backend)
     values = []
     pacer = Pacer()
-    for item in source:
+    for position, item in enumerate(source):
         # The items are synchronous work, so stop at the rule deadline and let other tasks run.
         raise_if_evaluation_expired()
         if pacer.due():
             await asyncio.sleep(0)
-        scope = {**bindings, variable: item, _ITEM_TEXTS: {}}
+        bound = (
+            _BoundMessage(item, source[position : position + 1])
+            if isinstance(source, Messages)
+            else item
+        )
+        scope = {**bindings, variable: bound, _ITEM_TEXTS: {}}
         # A call whose argument text Quarry cannot decode — not JSON, not a JSON object, or
         # another reason such as more levels than max_nesting_depth — fails the rule, as a rule
         # step that reads the call's arguments does: it cannot be told apart from a call whose

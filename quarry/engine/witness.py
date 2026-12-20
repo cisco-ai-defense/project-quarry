@@ -40,12 +40,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from quarry.engine.atoms import AtomDomain, is_per_tool_static
 from quarry.engine.decision import artifact_parts, reads, reads_all
 from quarry.engine.matchers import field_text
+from quarry.types.exceptions import InvalidInputError
 
 if TYPE_CHECKING:  # only for typing; no runtime import cycle
     from quarry.engine.contracts import ScanRecord, WitnessTrace
@@ -172,6 +173,9 @@ class ModelResultEvidence:
     refusals: tuple[tuple[str, str, str], ...] = ()
     judge_reasons: tuple[tuple[int, str, str], ...] = ()
     omitted_judge_reasons: int = 0
+    # Logical calls include calls without a reason, so composed evidence can rebase
+    # retained ordinals without guessing from the bounded reason list. Omitted by to_dict.
+    _call_count: int = field(default=0, repr=False, compare=False)
 
     @classmethod
     def bounded(
@@ -190,6 +194,7 @@ class ModelResultEvidence:
         refusals=(),
         judge_reasons: Sequence[tuple[int, str, str]] = (),
         omitted_judge_reasons: int = 0,
+        call_count: int = 0,
     ) -> ModelResultEvidence:
         """Redact and cap caller-controlled strings, aliases, and arguments."""
 
@@ -216,6 +221,7 @@ class ModelResultEvidence:
             ),
             omitted_judge_reasons=omitted_judge_reasons
             + max(0, len(judge_reasons) - MAX_JUDGE_REASONS),
+            _call_count=call_count,
             refusals=tuple(
                 (_excerpt(str(model)) or "", operation_name, reason)
                 for model, operation_name, reason in refusals
@@ -575,11 +581,18 @@ class RuleEvidence:
 def _event_content(event: ConversationEvent) -> str | None:
     """Best-effort textual content of an event's source (message/tool call/response)."""
     src = event.source
+    # A place records position; it need not semantically read a faulted field.
+    place_texts = getattr(type(src), "place_texts", None)
+    if callable(place_texts):
+        return "\n".join(text for _, text in place_texts(src))
     content = getattr(src, "content", None)
     if content is not None:
         return str(content)
     # Tool calls have no ``content``; surface their arguments as the excerpt.
-    args = getattr(src, "arguments", None)
+    try:
+        args = getattr(src, "arguments", None)
+    except InvalidInputError:
+        return getattr(src, "raw_arguments", None)
     if args is not None:
         return str(args)
     return None
@@ -591,7 +604,10 @@ def _tested_text(spec, event: ConversationEvent) -> str | None:
     key = spec.value_expr_key or ""
     path = key.split(":", 1)[1] if key.startswith("field:") else ""
     if path:
-        text = field_text(event.source, path)
+        try:
+            text = field_text(event.source, path)
+        except InvalidInputError:
+            return None
         if text is not None:
             return text
     return _event_content(event)
@@ -798,7 +814,14 @@ def build_evidence(
 
     parts = artifact_parts(artifact)
     tool_body_atoms = {atom_id for body in parts.tool_bodies.values() for atom_id in body}
-    tools = len(evaluation_input.static.tools or {})
+    tools = evaluation_input.static.tool_count
+    if tools is None:
+        tools = (
+            len(evaluation_input.static.tools)
+            if tool_body_atoms
+            or any(is_per_tool_static(spec) for spec in artifact.atom_specs.values())
+            else 0
+        )
     source_nodes = leaf_source_nodes(artifact)
     checks = _atom_checks(artifact, parts)
     by_atom: dict[str, list[tuple]] = {}

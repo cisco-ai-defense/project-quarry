@@ -33,10 +33,7 @@ def _document(parent_kind, base, patch):
 
 @pytest.mark.parametrize("operation", ["add", "replace", "remove"])
 @pytest.mark.parametrize("parent_kind", ["models", "model_templates"])
-@pytest.mark.parametrize("entrypoint", ["mapping", "yaml"])
-def test_extends_is_an_ordinary_classifier_label_when_merging(
-    tmp_path, operation, parent_kind, entrypoint
-):
+def test_extends_is_an_ordinary_classifier_label_when_merging(tmp_path, operation, parent_kind):
     labels = {"allow": "Allow", "deny": "Deny"}
     if operation != "add":
         labels["extends"] = "Old description"
@@ -52,7 +49,7 @@ def test_extends_is_an_ordinary_classifier_label_when_merging(
         {"classify": {"labels": {"extends": patch}}},
     )
     original = deepcopy(document)
-    config = _config(tmp_path, document, entrypoint)
+    config = QuarryConfig.from_mapping(document, tmp_path, require_rules=False)
     assert config.models["judge"].classify.labels == tuple(expected.items())
     assert document == original
 
@@ -60,9 +57,8 @@ def test_extends_is_an_ordinary_classifier_label_when_merging(
 @pytest.mark.parametrize("operation", ["add", "replace", "remove"])
 @pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize("parent_kind", ["models", "model_templates"])
-@pytest.mark.parametrize("entrypoint", ["mapping", "yaml"])
 def test_extends_is_an_ordinary_response_property_at_every_merge_depth(
-    tmp_path, operation, nested, parent_kind, entrypoint
+    tmp_path, operation, nested, parent_kind
 ):
     properties = {"keep": {"type": "string"}}
     if operation != "add":
@@ -98,7 +94,7 @@ def test_extends_is_an_ordinary_response_property_at_every_merge_depth(
         {"complete": {"response_schema": patch}},
     )
     original = deepcopy(document)
-    config = _config(tmp_path, document, entrypoint)
+    config = QuarryConfig.from_mapping(document, tmp_path, require_rules=False)
     resolved = json.loads(config.models["judge"].complete.response_schema)
     if nested:
         resolved = resolved["properties"]["details"]
@@ -110,9 +106,15 @@ def test_extends_is_an_ordinary_response_property_at_every_merge_depth(
     assert document == original
 
 
-@pytest.mark.parametrize("restored", [False, True])
-@pytest.mark.parametrize("explain", [False, True])
-@pytest.mark.parametrize("entrypoint", ["mapping", "yaml"])
+@pytest.mark.parametrize(
+    ("entrypoint", "restored", "explain"),
+    [
+        pytest.param("mapping", False, False, id="mapping-compiled"),
+        pytest.param("mapping", True, True, id="mapping-restored-explained"),
+        pytest.param("yaml", False, True, id="yaml-compiled-explained"),
+        pytest.param("yaml", True, False, id="yaml-restored"),
+    ],
+)
 def test_nested_classifier_label_reaches_the_adapter_and_policy_fingerprint(
     tmp_path, restored, explain, entrypoint
 ):

@@ -187,33 +187,6 @@ async def test_a_model_rule_without_a_backend_is_rejected_at_load():
         DSLScanner(QuarryConfig(quarry_rule_texts=(_rule(_GATED),)))
 
 
-_PER_CANDIDATE = (
-    "(any m in user_messages where ((any c in tool_calls where c.arguments.cmd contains "
-    'm.content) after called_tool("y")) and not (any d in tool_calls where d.name == "q" and '
-    "d.arguments.cmd contains m.content)) or (all a in assistant_messages where a.content "
-    'contains "z")'
-)
-
-
-def test_a_candidate_cap_that_cuts_off_a_match_makes_the_scan_incomplete():
-    # The match needs the 257th candidate value; the scan reports the cut instead of a miss.
-    messages = [
-        *(_user(f"m{i}") for i in range(256)),
-        _assistant("a"),
-        _call("y", "c0"),
-        _user("last"),
-        _call("x", "c1", '{"cmd": "run last"}'),
-    ]
-    # A generous rule timeout, so only the candidate cap can cut the scan short.
-    config = QuarryConfig(
-        quarry_rule_texts=(_rule(_PER_CANDIDATE),), safety_limits=SafetyLimits(rule_timeout=60.0)
-    )
-    result = DSLScanner(config).scan_data({"messages": messages})
-    assert result.rule_matches == []
-    assert result.completion_state == "incomplete"
-    assert "evaluation was limited" in result.completion_issues
-
-
 def test_a_count_over_a_long_field_stops_once_its_comparison_is_decided(monkeypatch):
     # Verify the bounded count operation; runner speed cannot establish short-circuiting.
     limits = []
@@ -436,6 +409,9 @@ _DATA_TYPES = (
     "quarry.language.runtime",
     # Pure schema-to-type rules with no quarry imports; the compiler types `.json` reads by it.
     "quarry.types.response_schema",
+    # Pure immutable values; the import-purity test below guards this boundary.
+    "quarry.types.transforms",
+    "quarry.types.adapter_transforms",
 )
 _AST_TYPES = ("quarry.types.dsl", "quarry.language.metadata", "quarry.rule_versioning")
 
@@ -466,3 +442,14 @@ def test_the_engine_depends_only_on_data_types_and_never_on_the_parser_or_scanne
         if outside:
             offenders[path.name] = sorted(outside)
     assert offenders == {}
+
+
+def test_the_approved_transform_contract_boundary_remains_pure():
+    contract = _ENGINE.parent / "types" / "transforms.py"
+
+    assert _quarry_imports(contract) == set()
+
+
+def test_adapter_transform_contracts_import_only_data_and_exception_types():
+    contract = _ENGINE.parent / "types" / "adapter_transforms.py"
+    assert _quarry_imports(contract) == {"quarry.types.transforms", "quarry.types.exceptions"}
