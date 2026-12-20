@@ -323,6 +323,58 @@ _VERDICTS = [
         id="length-at-strict-gate",
     ),
     pytest.param(
+        _rule("any m in assistant_messages where len(m.tool_calls) == 1"),
+        _conv(_user("x"), _call("a")),
+        True,
+        id="length-of-message-tool-calls-counts-calls",
+    ),
+    pytest.param(
+        _rule("any m in assistant_messages where len(m.tool_calls) == 2"),
+        _conv(
+            _user("x"),
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    _call("a", "c1")["tool_calls"][0],
+                    _call("b", "c2")["tool_calls"][0],
+                ],
+            },
+        ),
+        True,
+        id="length-of-message-tool-calls-counts-every-call",
+    ),
+    pytest.param(
+        _rule("any m in assistant_messages where len(m.tool_calls) > 1"),
+        _conv(_user("x"), _call("a")),
+        False,
+        id="length-of-one-tool-call-is-not-its-text-length",
+    ),
+    pytest.param(
+        _rule("any m in assistant_messages where len(m.tool_calls) == 0"),
+        _conv(_user("x"), _assistant("no calls")),
+        True,
+        id="length-of-absent-tool-calls-is-zero",
+    ),
+    pytest.param(
+        _rule("any m in assistant_messages where count(m.tool_calls) == 1"),
+        _conv(_user("x"), _call("a")),
+        True,
+        id="one-argument-count-of-tool-calls-counts-calls",
+    ),
+    pytest.param(
+        _rule("any call in tool_calls where len(call.arguments.paths) == 2"),
+        _conv(_call("read_files", paths=["/etc/passwd", "/etc/shadow"])),
+        True,
+        id="length-of-json-array-argument-counts-elements",
+    ),
+    pytest.param(
+        _rule("any call in tool_calls where len(call.arguments.path) == 11"),
+        _conv(_call("read_file", path="/etc/passwd")),
+        True,
+        id="length-of-string-argument-is-its-text-length",
+    ),
+    pytest.param(
         _rule("any m in user_messages where count(m.content) >= 2"),
         _conv(_user("ab")),
         True,

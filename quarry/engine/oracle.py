@@ -483,6 +483,13 @@ class Oracle:
             v = _M.field_access(source, fld) if fld else None
             want = spec.patterns[0] if spec.patterns else ""
             return Grounded(v not in (_M.MISSING, None) and str(v) == want)
+        if pred == "length" and fld:
+            # `len(field)` on a collection-valued field (a message's `tool_calls`, a JSON
+            # array in the arguments) is its element count, not the length of the joined
+            # text the string predicates read.
+            v = _M.field_access(source, fld)
+            if isinstance(v, (list, tuple)):
+                return Grounded(_M.compare(len(v), spec.op, spec.number))
         text = _M.field_text(source, fld) if fld else self._text_for(source, spec)
         return self._apply_text_predicate(spec, text, binding)
 
