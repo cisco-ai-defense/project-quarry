@@ -69,6 +69,9 @@ scan with `-t examples/data/` also completes and exits `1` because it finds matc
 
 [`parameters/`](parameters/) shows policy-bound and scan-bound values.
 [`model-inference/`](model-inference/) shows how to register a model adapter.
-Both use a local adapter and require no credentials. The generated
+Both use a local adapter and require no credentials.
+[`declared-inputs-memory/`](declared-inputs-memory/) protects a LangChain agent's Store with
+declared inputs, a shared timeline, and an optional model rule. Start with its
+[notebook](declared-inputs-memory/memory_demo.ipynb). The generated
 [language examples](../quarry/language/examples/) cover more compiler forms and
 link to the [language reference](../quarry/language/reference.md).

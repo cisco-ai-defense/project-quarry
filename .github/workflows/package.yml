@@ -67,6 +67,7 @@ jobs:
           "$smoke_dir/venv/bin/python" -c "import quarry; print(quarry.__version__)"
           "$smoke_dir/venv/bin/quarry" --help
           "$smoke_dir/venv/bin/quarry" scan -c examples/smoke.yaml -t examples/data/benign.json
+          "$smoke_dir/venv/bin/python" examples/declared-inputs-memory/run.py
       - name: Smoke-test inference extra outside the checkout
         shell: bash
         run: |

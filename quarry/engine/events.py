@@ -40,12 +40,14 @@ limit are rejected before the engine builds the event word.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Set
+from collections.abc import Callable, Iterator, Mapping, Set
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, cast
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from quarry.language.runtime import surface_names
+from quarry.types.exceptions import InvalidInputError
 from quarry.types.messages import Message, ToolCall, ToolMessage
 
 if TYPE_CHECKING:  # avoid a hard import cycle; only needed for typing
@@ -117,8 +119,55 @@ class ConversationEvent:
         A tool result is the canonical ``ToolMessage`` (whose ``.name`` is the answered
         function's name), so a ``tool_responses`` event exposes the tool name here too."""
         if isinstance(self.source, (ToolCall, ToolMessage)):
-            return self.source.name
+            try:
+                return self.source.name
+            except InvalidInputError:
+                return None
         return None
+
+
+_Value = TypeVar("_Value")
+
+
+class _DeferredMapping(Mapping[str, _Value]):
+    """Resolve one immutable aggregate only when an atom reads it."""
+
+    def __init__(self, load: Callable[[], Mapping[str, _Value]]):
+        self._load = load
+        self._resolved: Mapping[str, _Value] | None = None
+
+    def _value(self) -> Mapping[str, _Value]:
+        if self._resolved is None:
+            self._resolved = self._load()
+        return self._resolved
+
+    def __getitem__(self, key: str) -> _Value:
+        return self._value()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._value())
+
+    def __len__(self) -> int:
+        return len(self._value())
+
+
+class _SurfaceSizes(Mapping[str, int]):
+    """Memoize each surface independently so one faulty surface cannot poison another."""
+
+    def __init__(self, load: Mapping[str, Callable[[], int]]):
+        self._load = MappingProxyType(dict(load))
+        self._resolved: dict[str, int] = {}
+
+    def __getitem__(self, key: str) -> int:
+        if key not in self._resolved:
+            self._resolved[key] = self._load[key]()
+        return self._resolved[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._load)
+
+    def __len__(self) -> int:
+        return len(self._load)
 
 
 @dataclass(frozen=True)
@@ -131,7 +180,7 @@ class StaticEnvironment:
     stay zero-width in later phases.
     """
 
-    tools: dict[str, Any]  # name -> Tool
+    tools: Mapping[str, Any]  # name -> Tool, deferred until read
     system_prompt: str | None
     limits: Any = None  # SafetyLimits handle (opaque here)
     was_truncated: bool = False
@@ -140,17 +189,35 @@ class StaticEnvironment:
     # count — so they are grounded here once at the boot step (see the compiler's
     # surface-count macro), which scales to any N with a single atom rather than an
     # N-state temporal counter.
-    surface_sizes: dict[str, int] = field(default_factory=dict)
+    surface_sizes: Mapping[str, int] = field(default_factory=dict)
     # Per-name tool-call counts (``count_tool_calls("x")`` / ``len(get_tool_calls("x"))``):
     # a name-filtered collection-size aggregate, same zero-width treatment.
-    tool_call_name_counts: dict[str, int] = field(default_factory=dict)
+    tool_call_name_counts: Mapping[str, int] = field(default_factory=dict)
     # Per-name tool-RESPONSE counts (``len(get_tool_responses("x"))``): the response-side
     # twin of ``tool_call_name_counts``. A name-filtered ``get_tool_responses`` count must
     # read responses, not calls — an agent can call a tool without a paired
     # response (or vice-versa), so the two aggregates genuinely differ.
-    tool_response_name_counts: dict[str, int] = field(default_factory=dict)
+    tool_response_name_counts: Mapping[str, int] = field(default_factory=dict)
+    # Diagnostic metadata, never used to answer a rule's size comparison. Explanations
+    # can describe skipped tool atoms without semantically reading faulty definitions.
+    tool_count: int | None = None
     extension_state: dict[str, Any] = field(default_factory=dict)
     missing_extension_states: frozenset[str] = frozenset()
+    _system_prompt_reader: Callable[[], str | None] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    extension_state: dict[str, Any] = field(default_factory=dict)
+    missing_extension_states: frozenset[str] = frozenset()
+
+    def __getattribute__(self, name: str):
+        if name == "system_prompt":
+            reader = object.__getattribute__(self, "_system_prompt_reader")
+            if reader is not None:
+                value = reader()
+                object.__setattr__(self, "system_prompt", value)
+                object.__setattr__(self, "_system_prompt_reader", None)
+        return object.__getattribute__(self, name)
 
     def has_tool(self, name: str) -> bool:
         """Return whether the static environment has a tool with the given name."""
@@ -309,46 +376,43 @@ def build_events(context: ScanContext) -> tuple[ConversationEvent, ...]:
 def build_static_environment(context: ScanContext) -> StaticEnvironment:
     """Build the static environment from ``context`` (tool defs, system prompt, limits)."""
     conv = context.conversation
-    # The canonical tool-result view (ToolMessage objects); its ``.name`` is the answered
-    # function name, so response-side name counts read the same objects as the messages surface.
-    tool_responses = conv.tool_responses
     # Per-surface sizes, taken from the Conversation collections so they match exactly
     # what a rule's ``len(messages)`` / ``count(user_messages)`` sees.
-    surface_sizes = {
-        surface: len(getattr(conv, surface)) for surface in surface_names(domain="event")
+    size_readers: dict[str, Callable[[], int]] = {
+        surface: lambda surface=surface: len(getattr(conv, surface))
+        for surface in surface_names(domain="event")
     }
-    # Static surfaces are not timeline collections, but count/len use their ordinary sizes.
-    surface_sizes.update({"tools": len(conv.tools), "system_prompt": len(conv.system_prompt or "")})
-    tool_call_name_counts: dict[str, int] = {}
-    for tc in conv.tool_calls:
-        tool_call_name_counts[tc.name] = tool_call_name_counts.get(tc.name, 0) + 1
-    tool_response_name_counts: dict[str, int] = {}
-    for tr in tool_responses:
-        name = cast(ToolMessage, tr).name
-        tool_response_name_counts[name] = tool_response_name_counts.get(name, 0) + 1
+    # Deferring each key matters: len(messages) must not read offered tools.
+    size_readers.update(
+        tools=lambda: len(conv.tools), system_prompt=lambda: len(conv.system_prompt or "")
+    )
+    size_readers.update(
+        {
+            surface: lambda items=items: len(items)
+            for surface, items in context.extension_event_surfaces.items()
+        }
+    )
+    surface_sizes = _SurfaceSizes(size_readers)
+    tool_call_name_counts = _DeferredMapping(conv.messages._name_counts)
+    tool_response_name_counts = _DeferredMapping(lambda: conv.messages._name_counts(responses=True))
     return StaticEnvironment(
-        tools={tool.name: tool for tool in conv.tools},
-        system_prompt=conv.system_prompt,
+        extension_state=context.extension_state_values,
+        missing_extension_states=context.missing_extension_states,
+        tools=_DeferredMapping(conv._tool_index),
+        system_prompt=None,
+        _system_prompt_reader=lambda: conv.system_prompt,
         limits=context.limits,
         was_truncated=context.was_truncated,
         surface_sizes=surface_sizes,
         tool_call_name_counts=tool_call_name_counts,
         tool_response_name_counts=tool_response_name_counts,
+        tool_count=len(conv._tools),
     )
 
 
 def build_evaluation_input(context: ScanContext) -> EvaluationInput:
     """Assemble the conversation and registered facts into one event word."""
     static = build_static_environment(context)
-    static = replace(
-        static,
-        surface_sizes={
-            **static.surface_sizes,
-            **{surface: len(items) for surface, items in context.extension_event_surfaces.items()},
-        },
-        extension_state=context.extension_state_values,
-        missing_extension_states=context.missing_extension_states,
-    )
     conversation_events = build_events(context)
     if not context.extension_event_sequence and context.ordered_timeline is None:
         return EvaluationInput(static=static, events=conversation_events)
