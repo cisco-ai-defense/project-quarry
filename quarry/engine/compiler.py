@@ -3096,7 +3096,10 @@ class _Compiler:
     @dsl_compiler_form(
         name="trim",
         return_type="model_input",
-        syntax='trim(messages[, size][, context=messages][, from="end"|"start"][, cut_keep="start"|"none"])',
+        syntax=(
+            'trim(messages[, size][, context=messages][, from="end"|"start"]'
+            '[, cut_keep="start"|"end"|"none"])'
+        ),
     )
     def _bind_trim(
         self,
@@ -3110,14 +3113,18 @@ class _Compiler:
         direction: Annotated[
             str, DSLParameter(name="from", allowed_values=("end", "start"))
         ] = "end",
-        cut_keep: Annotated[str, DSLParameter(allowed_values=("start", "none"))] = "start",
+        cut_keep: Annotated[
+            str | None, DSLParameter(allowed_values=("start", "end", "none"))
+        ] = None,
     ):
         """Select one oldest/newest bounded input for score, classify, complete or spans.
 
         A written size uses the split tokenizer's message units. Without a size the
         consuming operation requires max_input_tokens and counts its request framing,
         score policy and offered tools. Context is kept at the front with native origins.
-        cut_keep="start" admits a fitting text prefix at the cut; "none" keeps whole messages.
+        A partial text cut keeps a fitting prefix with cut_keep="start" or suffix with
+        cut_keep="end". Omitted cut_keep follows the from direction. Use cut_keep="none"
+        to keep whole messages.
         """
         return messages, size, context, direction, cut_keep
 
@@ -3142,9 +3149,9 @@ class _Compiler:
         if (
             not isinstance(cut_keep, Literal)
             or type(cut_keep.value) is not str
-            or cut_keep.value not in {"start", "none"}
+            or cut_keep.value not in {"start", "end", "none"}
         ):
-            raise UnsupportedConstruct('trim() cut_keep must be "start" or "none"')
+            raise UnsupportedConstruct('trim() cut_keep must be "start", "end", or "none"')
         messages, kind = self._lower_model_expression(source, scope)
         messages, kind = _convert(messages, kind, {"Messages"})
         if kind != "Messages":

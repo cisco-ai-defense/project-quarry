@@ -10,7 +10,16 @@ from tests.unit.test_operation_input_trim import trim_policy
 
 @pytest.mark.parametrize("operation", ["score", "classify", "complete", "spans"])
 @pytest.mark.parametrize("restored", [False, True])
-def test_partial_trim_rejects_a_result_after_its_call_was_cut(tmp_path, operation, restored):
+@pytest.mark.parametrize(
+    "expression,result_slice",
+    [
+        ('trim(messages, 6, from="end", cut_keep="start")', None),
+        ('trim(messages, 1, from="end")', "k"),
+    ],
+)
+def test_partial_trim_rejects_a_result_after_its_call_was_cut(
+    tmp_path, operation, restored, expression, result_slice
+):
     data = {
         "messages": [
             {
@@ -27,19 +36,21 @@ def test_partial_trim_rejects_a_result_after_its_call_was_cut(tmp_path, operatio
             {"role": "tool", "tool_call_id": "c", "content": "ok"},
         ]
     }
-    policy, adapter, _ = trim_policy(
-        tmp_path, operation, 'trim(messages, 6, from="end")', restored=restored
-    )
+    policy, adapter, _ = trim_policy(tmp_path, operation, expression, restored=restored)
     result = policy.scan(data)
     assert not result.is_complete
     assert "exact call/result links" in result.evaluation_errors["Read"]
     assert adapter.score_calls == adapter.classifications == adapter.completions == 0
     assert adapter.tokenizations > 0
+    if result_slice is not None:
+        assert ([{**data["messages"][1], "content": result_slice}], []) in adapter.token_inputs
 
 
 @pytest.mark.parametrize("operation", ["score", "classify", "complete", "spans"])
 @pytest.mark.parametrize("restored", [False, True])
-@pytest.mark.parametrize("selection", ["whole", "prefix-user", "suffix-user", "partial-result"])
+@pytest.mark.parametrize(
+    "selection", ["whole", "prefix-user", "suffix-user", "suffix-assistant", "partial-result"]
+)
 def test_trim_keeps_valid_tool_links_and_exact_selected_payloads(
     tmp_path, operation, restored, selection
 ):
@@ -60,11 +71,14 @@ def test_trim_keeps_valid_tool_links_and_exact_selected_payloads(
         expression = 'trim(messages, 24, from="start")'
     elif selection == "suffix-user":
         data = {"messages": [{"role": "user", "content": "leadingtext"}, assistant, tool]}
-        expected = [{"role": "user", "content": "lea"}, assistant, tool]
+        expected = [{"role": "user", "content": "ext"}, assistant, tool]
         expression = 'trim(messages, 24, from="end")'
+    elif selection == "suffix-assistant":
+        expected = [{**assistant, "content": "text"}, tool]
+        expression = 'trim(messages, 6, from="end")'
     elif selection == "partial-result":
         data = {"messages": [assistant, {**tool, "content": "ok-long-result"}]}
-        expected = [assistant, {**tool, "content": "ok-l"}]
+        expected = [assistant, {**tool, "content": "sult"}]
         expression = "trim(messages, 23, context=messages[:1])"
     policy, adapter, _ = trim_policy(tmp_path, operation, expression, restored=restored)
     result = policy.scan(data)
