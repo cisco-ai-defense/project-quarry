@@ -28,7 +28,7 @@ async def trim_messages(
 ) -> TrimmedInput:
     if type(size) is not int or size <= 0:
         raise ValueError("trim() size must be a positive integer")
-    if direction not in {"start", "end"} or cut_keep not in {"start", "none"}:
+    if direction not in {"start", "end"} or cut_keep not in {"start", "end", "none"}:
         raise ValueError("invalid trim selection settings")
     budget = RangeBudget()
     # Remove only the actual context occurrences; equal text or a different transformed
@@ -80,24 +80,25 @@ async def trim_messages(
             selected[position] = unit
             continue
         message = messages[position]
-        if cut_keep == "start" and message._can_split_text() and message.content:
+        if cut_keep != "none" and message._can_split_text() and message.content:
             prepared = await MessageRangeIndex.prepare(message, budget)
 
-            async def prefix(length, position=position, prepared=prepared):
+            def partial(length, position=position, prepared=prepared):
                 part = messages[position : position + 1]
-                part._install_variants((prepared.segment(0, length),))
+                start = len(prepared.text) - length if cut_keep == "end" else 0
+                part._install_variants((prepared.segment(start, start + length),))
                 return part
 
             low, high, best = 1, len(message.content) - 1, 0
             while low <= high:
                 middle = (low + high) // 2
-                candidate = await view({**selected, position: await prefix(middle)})
+                candidate = await view({**selected, position: partial(middle)})
                 if await count(candidate) <= size:
                     best, low = middle, middle + 1
                 else:
                     high = middle - 1
             if best:
-                selected[position] = await prefix(best)
+                selected[position] = partial(best)
                 omitted_characters = len(message.content) - best
         break
     result = await view(selected)
