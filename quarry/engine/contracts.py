@@ -62,7 +62,8 @@ if TYPE_CHECKING:
 # Compiler-23 preserves extraction operation kinds and explicit default bounds in labels.
 # Compiler-24 stores computed message frames and grouped map values. Format 11 carries
 # the child plans for computed conditions.
-COMPILER_VERSION = "compiler-24"
+# Compiler-25 binds trim expressions to consuming model operation budgets.
+COMPILER_VERSION = "compiler-25"
 
 MAX_COMPUTED_CONDITIONS = 256
 MAX_COMPUTED_CONDITION_DEPTH = 16
