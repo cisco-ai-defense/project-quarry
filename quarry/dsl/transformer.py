@@ -143,12 +143,13 @@ def _place_trim_arguments(arguments: list) -> list:
             positional.append(argument)
     if not 1 <= len(positional) <= 2:
         raise ValueError("trim() needs messages and an optional positional size")
+    direction = named.get("from", Literal("end"))
     return [
         positional[0],
         positional[1] if len(positional) == 2 else Literal(None),
         named.get("context", Literal(None)),
-        named.get("from", Literal("end")),
-        named.get("cut_keep", Literal("start")),
+        direction,
+        named.get("cut_keep", direction),
         Literal(len(positional) == 2),
     ]
 

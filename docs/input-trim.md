@@ -7,11 +7,14 @@ Use `trim()` directly as the messages operand of `model().score()`, `classify()`
 model("judge").classify(trim(messages, 200, from="end", cut_keep="none")) > 0.5
 ```
 
-`from="end"` keeps the newest contiguous body; `from="start"` keeps the oldest.
-The default is `"end"`. `cut_keep="start"` (the default) permits a fitting text
-prefix of the boundary message; `"none"` keeps whole messages. A partial cut never
-splits non-text content. Selection stops at its first non-fitting boundary and
-constructs one chunk. It does not calculate every split chunk and discard the rest.
+`from="end"` keeps the newest contiguous body and is the default. `from="start"`
+keeps the oldest. A partial text cut keeps a fitting suffix when selecting the
+newest body and a fitting prefix when selecting the oldest. Set
+`cut_keep="start"` for a prefix, `cut_keep="end"` for a suffix, or
+`cut_keep="none"` to keep whole messages. A partial cut never splits non-text
+content. Selection stops at its first non-fitting boundary and constructs one
+chunk. The bounded search for a partial cut can leave part of the token budget
+unused.
 
 A written size is a positive integer measured with the
 configured split tokenizer over the selected messages. It includes context but

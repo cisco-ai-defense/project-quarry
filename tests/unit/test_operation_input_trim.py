@@ -190,22 +190,32 @@ def test_implicit_trim_uses_each_consuming_operations_limit(tmp_path, operation,
     assert payloads == [[{"role": "user", "content": "first"}]]
 
 
-def test_implicit_score_measures_rendered_policy_and_framing(tmp_path):
+@pytest.mark.parametrize(
+    "selection,limit,expected",
+    [
+        ('trim(messages, from="start", cut_keep="none")', 13, ["first"]),
+        ('trim(messages, from="end")', 14, ["d", "third"]),
+    ],
+)
+def test_implicit_score_measures_rendered_policy_and_framing(tmp_path, selection, limit, expected):
     def framed(policy, messages, tools, boundary, config):
         return [{"role": "system", "content": policy}, *messages]
 
     policy, adapter, _ = trim_policy(
         tmp_path,
         "score",
-        'trim(messages, from="start", cut_keep="none")',
-        limit=13,
+        selection,
+        limit=limit,
         policy_text='"criteria"',
         builder=framed,
     )
     result = policy.scan(DATA)
     assert result.is_complete, result.evaluation_errors
     assert adapter.score_messages == [
-        [{"role": "system", "content": "criteria"}, {"role": "user", "content": "first"}]
+        [
+            {"role": "system", "content": "criteria"},
+            *[{"role": "user", "content": text} for text in expected],
+        ]
     ]
     assert all(
         messages[0] == {"role": "system", "content": "criteria"} and tools == []
@@ -230,9 +240,18 @@ def test_trim_moves_native_or_constructed_context_without_changing_the_body(
     assert [m["content"] for m in adapter.classification_messages[0]] == expected
 
 
-@pytest.mark.parametrize("direction,expected", [("start", ["first", "s"]), ("end", ["s", "third"])])
-def test_partial_cut_keeps_only_a_fitting_text_prefix(tmp_path, direction, expected):
-    policy, adapter, _ = trim_policy(tmp_path, "classify", f'trim(messages, 6, from="{direction}")')
+@pytest.mark.parametrize(
+    "settings,expected",
+    [
+        ("", ["d", "third"]),
+        (', from="start"', ["first", "s"]),
+        (', from="end"', ["d", "third"]),
+        (', from="end", cut_keep="start"', ["s", "third"]),
+        (', from="start", cut_keep="end"', ["first", "d"]),
+    ],
+)
+def test_partial_cut_keeps_a_fitting_prefix_or_suffix(tmp_path, settings, expected):
+    policy, adapter, _ = trim_policy(tmp_path, "classify", f"trim(messages, 6{settings})")
     result = policy.scan(DATA, explain=True)
     assert result.is_complete, result.evaluation_errors
     assert [m["content"] for m in adapter.classification_messages[0]] == expected
@@ -384,7 +403,7 @@ def test_logical_read_collection_does_not_repeat_trim_or_provider_work(tmp_path)
 
 
 @pytest.mark.parametrize(
-    "setting", ['from="middle"', 'cut_keep="end"', "unknown=true", 'from="end", from="start"']
+    "setting", ['from="middle"', 'cut_keep="middle"', "unknown=true", 'from="end", from="start"']
 )
 def test_trim_rejects_unknown_or_repeated_selection_settings(tmp_path, setting):
     with pytest.raises(Exception, match="trim"):
@@ -461,12 +480,18 @@ def test_span_over_moved_context_keeps_its_original_source_coordinate(tmp_path, 
     assert (span.message_index, span.start, span.end) == (2, 0, 1)
 
 
-def test_span_over_a_partial_trim_keeps_the_boundary_message_coordinates(tmp_path):
-    policy, _, _ = trim_policy(tmp_path, "spans", 'trim(messages, 6, from="end")')
+@pytest.mark.parametrize("cut,offset", [("", 5), (', cut_keep="start"', 0)])
+@pytest.mark.parametrize("restored", [False, True])
+def test_span_over_a_partial_trim_keeps_the_boundary_message_coordinates(
+    tmp_path, cut, offset, restored
+):
+    policy, _, _ = trim_policy(
+        tmp_path, "spans", f'trim(messages, 6, from="end"{cut})', restored=restored
+    )
     result = policy.scan(DATA)
     assert result.is_complete, result.evaluation_errors
     span = result.outputs["Read"].items[0].value
-    assert (span.message_index, span.start, span.end) == (1, 0, 1)
+    assert (span.message_index, span.start, span.end) == (1, offset, offset + 1)
 
 
 @pytest.mark.parametrize("restored", [False, True])

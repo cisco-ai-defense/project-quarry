@@ -1406,7 +1406,7 @@
       "allowed_uses": [],
       "compiler_tags": [],
       "deprecated": false,
-      "description": "Select one oldest/newest bounded input for score, classify, complete or spans.\n\nA written size uses the split tokenizer's message units. Without a size the\nconsuming operation requires max_input_tokens and counts its request framing,\nscore policy and offered tools. Context is kept at the front with native origins.\ncut_keep=\"start\" admits a fitting text prefix at the cut; \"none\" keeps whole messages.",
+      "description": "Select one oldest/newest bounded input for score, classify, complete or spans.\n\nA written size uses the split tokenizer's message units. Without a size the\nconsuming operation requires max_input_tokens and counts its request framing,\nscore policy and offered tools. Context is kept at the front with native origins.\nA partial text cut keeps a fitting prefix with cut_keep=\"start\" or suffix with\ncut_keep=\"end\". Omitted cut_keep follows the from direction. Use cut_keep=\"none\"\nto keep whole messages.",
       "id": "compiler_form:trim",
       "implicit_receiver_count": 0,
       "kind": "compiler_form",
@@ -1477,9 +1477,10 @@
           ],
           "allowed_values": [
             "start",
+            "end",
             "none"
           ],
-          "default": "start",
+          "default": null,
           "field_only": false,
           "literal_only": false,
           "maximum": null,
@@ -1492,10 +1493,10 @@
       "replacement": null,
       "resource_group": null,
       "return_type": "model_input",
-      "signature": "trim(messages: model_input, size: integer = null, context: model_input = null, from: string = \"end\", cut_keep: string = \"start\") -> model_input",
+      "signature": "trim(messages: model_input, size: integer = null, context: model_input = null, from: string = \"end\", cut_keep: string = null) -> model_input",
       "source": "quarry.engine.compiler._Compiler._bind_trim",
       "summary": "Select one oldest/newest bounded input for score, classify, complete or spans.",
-      "syntax": "trim(messages[, size][, context=messages][, from=\"end\"|\"start\"][, cut_keep=\"start\"|\"none\"])"
+      "syntax": "trim(messages[, size][, context=messages][, from=\"end\"|\"start\"][, cut_keep=\"start\"|\"end\"|\"none\"])"
     },
     {
       "allowed_uses": [
