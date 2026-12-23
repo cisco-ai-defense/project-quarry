@@ -99,6 +99,7 @@ def _config(tmp_path: Path, *rules: str, **settings) -> Path:
 
 class _PausedRule:
     def __init__(self, monkeypatch, guard: QuarryGuard):
+        host = asyncio.get_running_loop()
         self.started = asyncio.Event()
         self.cancelled = False
         artifact_to_pause = guard.scanner.compiled_rules["Slow Rule"]
@@ -106,7 +107,7 @@ class _PausedRule:
 
         async def evaluate_with_pause(artifact, *args, **kwargs):
             if artifact is artifact_to_pause:
-                self.started.set()
+                host.call_soon_threadsafe(self.started.set)
                 try:
                     # Finish even if the rule deadline regresses.
                     await asyncio.sleep(2)

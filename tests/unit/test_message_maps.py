@@ -422,12 +422,13 @@ def test_mapped_copies_keep_provenance_for_each_separate_constructor(tmp_path, m
 @pytest.mark.asyncio
 async def test_cancelled_message_map_dispatches_nothing_and_scanner_recovers(tmp_path, monkeypatch):
     scanner, adapter = scanner_for(tmp_path, '[item.transform("clean") for item in messages]')
+    host = asyncio.get_running_loop()
     started = asyncio.Event()
     release = asyncio.Event()
     original = expression_module.apply_content_transform
 
     async def paused_transform(*args, **kwargs):
-        started.set()
+        host.call_soon_threadsafe(started.set)
         await release.wait()
         return await original(*args, **kwargs)
 
