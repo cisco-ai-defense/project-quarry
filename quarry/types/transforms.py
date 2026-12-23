@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -339,10 +340,32 @@ def source_part_mapping_for(
     return tuple(parts), located and cursor == end
 
 
+def _native_range_key(source: ContentSourceRange) -> tuple | None:
+    """Index only closed scalar coordinates; extensions retain list equality semantics."""
+    if type(source) is not ContentSourceRange:
+        return None
+    values = (
+        source.message_index,
+        source.part_index,
+        source.start,
+        source.end,
+        source.message_start,
+        source.message_end,
+    )
+    if any(
+        type(value) is not int and not (index == 1 and value is None)
+        for index, value in enumerate(values)
+    ):
+        return None
+    return values
+
+
 def source_mapping_for(
     segments: tuple[ProvenanceSegment, ...],
     start: int,
     end: int,
+    *,
+    check_deadline: Callable[[], None] | None = None,
 ) -> tuple[tuple[ContentSourceRange, ...], bool]:
     """Return exact mapped ranges plus whether any requested character is unmapped."""
 
@@ -359,9 +382,23 @@ def source_mapping_for(
     if end > output_end:
         raise ValueError("transformed range is outside message content")
     ranges: list[ContentSourceRange] = []
+    current_values: dict[tuple, int] = {}
+    indexed = True
     covered = start
     unmapped = False
+    work = 0
+
+    def charge_work(amount: int = 1) -> None:
+        nonlocal work
+        work = min(MAX_TRANSFORM_WORK + 1, work + amount)
+        if work > MAX_TRANSFORM_WORK:
+            raise ValueError(f"transformed source mapping exceeds {MAX_TRANSFORM_WORK} work units")
+        if check_deadline is not None and (work % 256 == 0 or work == amount):
+            check_deadline()
+
+    charge_work(0)
     for segment in segments:
+        charge_work()
         low, high = max(start, segment.start), min(end, segment.end)
         if low >= high:
             continue
@@ -390,6 +427,11 @@ def source_mapping_for(
                 ),
             )
         for source in sources:
+            charge_work()
+            key = _native_range_key(source) if indexed else None
+            if indexed and key is None:
+                indexed = False
+                current_values.clear()
             last = ranges[-1] if ranges else None
             if (
                 last is not None
@@ -398,6 +440,14 @@ def source_mapping_for(
                 and last.end == source.start
                 and last.message_end == source.message_start
             ):
+                if indexed:
+                    previous = _native_range_key(last)
+                    assert previous is not None
+                    count = current_values[previous] - 1
+                    if count:
+                        current_values[previous] = count
+                    else:
+                        del current_values[previous]
                 ranges[-1] = ContentSourceRange(
                     last.message_index,
                     last.part_index,
@@ -406,8 +456,15 @@ def source_mapping_for(
                     last.message_start,
                     source.message_end,
                 )
-            elif source not in ranges:
+                if indexed:
+                    merged = _native_range_key(ranges[-1])
+                    assert merged is not None
+                    current_values[merged] = current_values.get(merged, 0) + 1
+            elif key not in current_values if indexed else source not in ranges:
                 ranges.append(source)
+                if indexed:
+                    assert key is not None
+                    current_values[key] = current_values.get(key, 0) + 1
     if covered < end:
         unmapped = True
     return tuple(ranges), unmapped
@@ -419,10 +476,11 @@ def source_ranges_for(
     end: int,
     *,
     require_mappable: bool = False,
+    check_deadline: Callable[[], None] | None = None,
 ) -> tuple[ContentSourceRange, ...]:
     """Map one transformed range to original content-part ranges."""
 
-    ranges, unmapped = source_mapping_for(segments, start, end)
+    ranges, unmapped = source_mapping_for(segments, start, end, check_deadline=check_deadline)
     if require_mappable and unmapped:
         raise ValueError("transformed range includes inserted text with no source position")
     if require_mappable and not ranges:
