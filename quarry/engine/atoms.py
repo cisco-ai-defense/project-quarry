@@ -457,7 +457,7 @@ def validate_model_expression(expression: ModelExpression) -> None:
                 or not parts[0]
                 or parts[1] not in {"score", "classify", "complete", "spans"}
                 or parts[2] not in {"start", "end"}
-                or parts[3] not in {"start", "none"}
+                or parts[3] not in {"start", "end", "none"}
             ):
                 raise ValueError("invalid trim operation or selection settings")
             if (
