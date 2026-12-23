@@ -13,7 +13,8 @@ newest body and a fitting prefix when selecting the oldest. Set
 `cut_keep="start"` for a prefix, `cut_keep="end"` for a suffix, or
 `cut_keep="none"` to keep whole messages. A partial cut never splits non-text
 content. Selection stops at its first non-fitting boundary and constructs one
-chunk.
+chunk. The bounded search for a partial cut can leave part of the token budget
+unused.
 
 A written size is a positive integer measured with the
 configured split tokenizer over the selected messages. It includes context but

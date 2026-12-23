@@ -10,7 +10,16 @@ from tests.unit.test_operation_input_trim import trim_policy
 
 @pytest.mark.parametrize("operation", ["score", "classify", "complete", "spans"])
 @pytest.mark.parametrize("restored", [False, True])
-def test_partial_trim_rejects_a_result_after_its_call_was_cut(tmp_path, operation, restored):
+@pytest.mark.parametrize(
+    "expression,result_slice",
+    [
+        ('trim(messages, 6, from="end", cut_keep="start")', None),
+        ('trim(messages, 1, from="end")', "k"),
+    ],
+)
+def test_partial_trim_rejects_a_result_after_its_call_was_cut(
+    tmp_path, operation, restored, expression, result_slice
+):
     data = {
         "messages": [
             {
@@ -27,14 +36,14 @@ def test_partial_trim_rejects_a_result_after_its_call_was_cut(tmp_path, operatio
             {"role": "tool", "tool_call_id": "c", "content": "ok"},
         ]
     }
-    policy, adapter, _ = trim_policy(
-        tmp_path, operation, 'trim(messages, 6, from="end", cut_keep="start")', restored=restored
-    )
+    policy, adapter, _ = trim_policy(tmp_path, operation, expression, restored=restored)
     result = policy.scan(data)
     assert not result.is_complete
     assert "exact call/result links" in result.evaluation_errors["Read"]
     assert adapter.score_calls == adapter.classifications == adapter.completions == 0
     assert adapter.tokenizations > 0
+    if result_slice is not None:
+        assert ([{**data["messages"][1], "content": result_slice}], []) in adapter.token_inputs
 
 
 @pytest.mark.parametrize("operation", ["score", "classify", "complete", "spans"])

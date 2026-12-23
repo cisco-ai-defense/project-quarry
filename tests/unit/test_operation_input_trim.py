@@ -186,22 +186,32 @@ def test_implicit_trim_uses_each_consuming_operations_limit(tmp_path, operation,
     assert payloads == [[{"role": "user", "content": "first"}]]
 
 
-def test_implicit_score_measures_rendered_policy_and_framing(tmp_path):
+@pytest.mark.parametrize(
+    "selection,limit,expected",
+    [
+        ('trim(messages, from="start", cut_keep="none")', 13, ["first"]),
+        ('trim(messages, from="end")', 14, ["d", "third"]),
+    ],
+)
+def test_implicit_score_measures_rendered_policy_and_framing(tmp_path, selection, limit, expected):
     def framed(policy, messages, tools, boundary, config):
         return [{"role": "system", "content": policy}, *messages]
 
     policy, adapter, _ = trim_policy(
         tmp_path,
         "score",
-        'trim(messages, from="start", cut_keep="none")',
-        limit=13,
+        selection,
+        limit=limit,
         policy_text='"criteria"',
         builder=framed,
     )
     result = policy.scan(DATA)
     assert result.is_complete, result.evaluation_errors
     assert adapter.score_messages == [
-        [{"role": "system", "content": "criteria"}, {"role": "user", "content": "first"}]
+        [
+            {"role": "system", "content": "criteria"},
+            *[{"role": "user", "content": text} for text in expected],
+        ]
     ]
     assert all(
         messages[0] == {"role": "system", "content": "criteria"} and tools == []
