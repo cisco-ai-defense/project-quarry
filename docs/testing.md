@@ -29,4 +29,12 @@ Check for existing coverage before adding a case. Give each distinct failure sig
 
 Before a release, run `make build`, install the wheel and source distribution outside the checkout, run `pip check`, import `quarry`, invoke `quarry --help`, and scan a local example. CI runs pytest with two workers and runs the package smoke checks on every supported Python version. The quality job runs the deterministic example corpus once on Python 3.11. Provider tests use local adapters or a loopback HTTP server.
 
+The test matrix runs the full suite on Ubuntu and Windows with Python 3.11, 3.12, and
+3.13. Both platforms use the reviewed dependency lock and the same test selection.
+Windows steps use PowerShell, following the
+[GitHub Actions shell configuration](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsshell).
+Each job reports its platform-specific failures and skips in its own test log.
+The Ubuntu quality job runs deterministic examples. Ubuntu test jobs also validate
+the bundled rule packs on pushes to `main`.
+
 The [generated language reference](../quarry/language/reference.md) is built from runtime annotations and must stay in sync with the code. Run `make language-generate` after changing its source metadata, then review the resulting diff.
