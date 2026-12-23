@@ -1476,7 +1476,8 @@
               "score",
               "classify",
               "complete",
-              "input_tokens"
+              "input_tokens",
+              "transform"
             ],
             "maxLength": 64,
             "title": "Operation",
